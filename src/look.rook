@@ -1,0 +1,134 @@
+namespace look
+import game
+import game.graphics as gfx
+import game.text as fonts
+
+// The colors of the interface, from the frame up to what lies above everything.
+class Palette {
+    var frame: Int = 0x151618
+    var side: Int = 0x191a1d
+    var page: Int = 0x1d1f22
+    var raised: Int = 0x26282c
+    var line: Int = 0x2c2e33
+    var strong: Int = 0x3c3f46
+    var hover: Int = 0x25272b
+    var press: Int = 0x2e3136
+    var chosen: Int = 0x2b2f34
+    var text: Int = 0xd4d7dc
+    var muted: Int = 0x9196a0
+    var faint: Int = 0x646973
+    var accent: Int = 0x3db7a0
+    var error: Int = 0xe5685f
+    var warning: Int = 0xd9a441
+    var good: Int = 0x63b478
+    var picture: Int = 0xb58bd6
+    var sound: Int = 0xd58a5a
+    var data: Int = 0xcaa84f
+    // PLAIN, COMMENT, TEXT, NUMBER, KEYWORD, TYPE, CALL and NOTE.
+    var code: [Int] = [0xd0d3d9, 0x6d7480, 0xa8c288, 0xdb9f6b, 0x86a9ef, 0x5cc3b2, 0xdcc48f, 0xc594de]
+}
+fn dark() -> Palette { return Palette() }
+fn light() -> Palette {
+    let p = Palette()
+    p.frame = 0xeceef0; p.side = 0xf4f5f6; p.page = 0xffffff; p.raised = 0xffffff
+    p.line = 0xdcdfe3; p.strong = 0xb9bec6; p.hover = 0xe6e8eb; p.press = 0xd9dce0; p.chosen = 0xdde3e6
+    p.text = 0x24272c; p.muted = 0x5c626c; p.faint = 0x8d939d
+    p.accent = 0x0c8a75; p.error = 0xc63d34; p.warning = 0x9a6a00; p.good = 0x2f8546
+    p.picture = 0x8650ad; p.sound = 0xb0582a; p.data = 0x8a6a10
+    p.code = [0x24272c, 0x858c96, 0x44791f, 0xa8510f, 0x2f5fc4, 0x0d7f73, 0x7d5a00, 0x8b3fae]
+    return p
+}
+
+class Look {
+    var colors: Palette = Palette()
+    var plain: [fonts.Font] = []
+    var small: [fonts.Font] = []
+    var mono: [fonts.Font] = []
+    // Whether fingers use it: rows and buttons get larger.
+    var touch: Bool = false
+
+    fn row() -> Float { return match this.touch { true => 36.0, false => 24.0 } }
+    fn write(value: String, x: Float, y: Float, height: Float, color: Int) { put(this.plain[0], value, x, y, height, color) }
+    fn note(value: String, x: Float, y: Float, height: Float, color: Int) { put(this.small[0], value, x, y, height, color) }
+    fn width(value: String) -> Float { return ceil(this.plain[0].width(value)) }
+    fn noteWidth(value: String) -> Float { return ceil(this.small[0].width(value)) }
+    // The text with an ellipsis where it does not fit.
+    fn cut(value: String, room: Float) -> String {
+        if this.width(value) <= room { return value }
+        var length = value.length
+        while length > 0 && this.width(substring(value, 0, length) + "…") > room { length -= 1 }
+        return substring(value, 0, length) + "…"
+    }
+}
+// Centers capital letters in the height.
+private fn put(font: fonts.Font, value: String, x: Float, y: Float, height: Float, color: Int) {
+    let tall = font.height("M", 0)
+    font.draw(value, floor(x + 0.5), floor(y + (height - tall) / 2 + 0.5), gfx.Color(color))
+}
+
+fn fill(x: Float, y: Float, w: Float, h: Float, color: Int) { gfx.rectangle(x, y, w, h, gfx.Color(color)) }
+
+// Pictures on a grid of 16, drawn with lines of the same weight.
+fn icon(name: String, x: Float, y: Float, size: Float, color: Int) {
+    let s = size / 16
+    let ink = gfx.Color(color)
+    gfx.transform(x, y, 0, s, s)
+    let p = gfx.Path()
+    let weight = 1.25
+    if name == "play" { p.moveTo(5, 3.2).lineTo(12.6, 8).lineTo(5, 12.8).close().fill(ink) }
+    else if name == "stop" { p.rectangle(4, 4, 8, 8, 1.2).fill(ink) }
+    else if name == "dot" { p.ellipse(8, 8, 3.4, 3.4).fill(ink) }
+    else if name == "right" { p.moveTo(6.3, 4.3).lineTo(10, 8).lineTo(6.3, 11.7).stroke(weight, ink) }
+    else if name == "down" { p.moveTo(4.3, 6.3).lineTo(8, 10).lineTo(11.7, 6.3).stroke(weight, ink) }
+    else if name == "close" { p.moveTo(4.5, 4.5).lineTo(11.5, 11.5).moveTo(11.5, 4.5).lineTo(4.5, 11.5).stroke(weight, ink) }
+    else if name == "plus" { p.moveTo(8, 3.5).lineTo(8, 12.5).moveTo(3.5, 8).lineTo(12.5, 8).stroke(weight, ink) }
+    else if name == "menu" { p.moveTo(2.5, 4.5).lineTo(13.5, 4.5).moveTo(2.5, 8).lineTo(13.5, 8).moveTo(2.5, 11.5).lineTo(13.5, 11.5).stroke(weight, ink) }
+    else if name == "more" { p.ellipse(3.5, 8, 1.1, 1.1).ellipse(8, 8, 1.1, 1.1).ellipse(12.5, 8, 1.1, 1.1).fill(ink) }
+    else if name == "search" { p.ellipse(7, 7, 4.2, 4.2).moveTo(10.1, 10.1).lineTo(13.4, 13.4).stroke(weight, ink) }
+    else if name == "left panel" {
+        p.rectangle(2, 3, 12, 10, 1.6).moveTo(6.2, 3).lineTo(6.2, 13).stroke(weight, ink)
+    }
+    else if name == "bottom panel" {
+        p.rectangle(2, 3, 12, 10, 1.6).moveTo(2, 9.3).lineTo(14, 9.3).stroke(weight, ink)
+    }
+    else if name == "folder" || name == "folder open" {
+        p.moveTo(2, 12).lineTo(2, 4.4).lineTo(2.6, 3.6).lineTo(6, 3.6).lineTo(7.4, 5.2).lineTo(13.4, 5.2).lineTo(14, 5.9).lineTo(14, 12)
+        p.lineTo(13.3, 12.7).lineTo(2.7, 12.7).close().stroke(weight, ink)
+        if name == "folder open" { gfx.Path().moveTo(2.4, 7.8).lineTo(13.6, 7.8).stroke(weight, ink) }
+    }
+    else if name == "file" {
+        p.moveTo(3.5, 2.2).lineTo(9.3, 2.2).lineTo(12.5, 5.4).lineTo(12.5, 13.8).lineTo(3.5, 13.8).close()
+        p.moveTo(9.2, 2.4).lineTo(9.2, 5.6).lineTo(12.3, 5.6).stroke(weight, ink)
+    }
+    else if name == "code" {
+        p.moveTo(5.4, 4.4).lineTo(1.9, 8).lineTo(5.4, 11.6).moveTo(10.6, 4.4).lineTo(14.1, 8).lineTo(10.6, 11.6).stroke(1.4, ink)
+    }
+    else if name == "braces" {
+        p.moveTo(6.4, 3).curveTo(4.4, 3, 4.4, 5).curveTo(4.4, 7.8, 2.8, 8).curveTo(4.4, 8.2, 4.4, 11).curveTo(4.4, 13, 6.4, 13)
+        p.moveTo(9.6, 3).curveTo(11.6, 3, 11.6, 5).curveTo(11.6, 7.8, 13.2, 8).curveTo(11.6, 8.2, 11.6, 11).curveTo(11.6, 13, 9.6, 13)
+        p.stroke(weight, ink)
+    }
+    else if name == "picture" {
+        p.rectangle(2.2, 3, 11.6, 10, 1.4).moveTo(2.6, 11).lineTo(6, 7.6).lineTo(8.4, 10).lineTo(10.2, 8.3).lineTo(13.4, 11.4).stroke(weight, ink)
+        gfx.Path().ellipse(10.7, 5.8, 1, 1).fill(ink)
+    }
+    else if name == "sound" {
+        p.moveTo(6.2, 11.6).lineTo(6.2, 3.6).lineTo(12.6, 2.6).lineTo(12.6, 10.4).stroke(weight, ink)
+        gfx.Path().ellipse(4.6, 11.8, 1.8, 1.5).ellipse(11, 10.6, 1.8, 1.5).fill(ink)
+    }
+    else if name == "shader" {
+        p.moveTo(8, 2).lineTo(13.4, 5).lineTo(13.4, 11).lineTo(8, 14).lineTo(2.6, 11).lineTo(2.6, 5).close()
+        p.moveTo(2.8, 5.1).lineTo(8, 8).lineTo(13.2, 5.1).moveTo(8, 8).lineTo(8, 13.8).stroke(weight, ink)
+    }
+    else if name == "text" { p.moveTo(3, 4).lineTo(13, 4).moveTo(3, 8).lineTo(13, 8).moveTo(3, 12).lineTo(9, 12).stroke(weight, ink) }
+    else if name == "error" {
+        p.ellipse(8, 8, 5.8, 5.8).moveTo(5.9, 5.9).lineTo(10.1, 10.1).moveTo(10.1, 5.9).lineTo(5.9, 10.1).stroke(weight, ink)
+    }
+    else if name == "warning" {
+        p.moveTo(8, 2.4).lineTo(14.2, 13.2).lineTo(1.8, 13.2).close().moveTo(8, 6.4).lineTo(8, 9.8).stroke(weight, ink)
+        gfx.Path().ellipse(8, 11.4, 0.8, 0.8).fill(ink)
+    }
+    else if name == "check" { p.moveTo(3.2, 8.4).lineTo(6.6, 11.6).lineTo(12.8, 4.8).stroke(1.5, ink) }
+    else { assert(false, "unknown icon ${name}") }
+    gfx.pop()
+}

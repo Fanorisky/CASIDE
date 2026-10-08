@@ -1,0 +1,364 @@
+import core
+import env
+import fs
+import game
+import game.display as display
+import game.graphics as gfx
+import game.text as fonts
+import game.ui as ui
+import game.ui.code as code
+import look
+import parts
+import path
+import strings
+
+class Shell extends App {
+    private var root: ui.Root = ui.Root()
+    private var look: look.Look = look.Look()
+    private var area: code.CodeArea = code.CodeArea(code.Document())
+    private var project: String = ""
+    private var sheets: [parts.Sheet] = []
+    private var current: Int = 0
+    private var sideWidth: Float = 248
+    private var panelHeight: Float = 196
+    private var sideShown: Bool = true
+    private var panelShown: Bool = true
+    private var drawer: Bool = false
+    // The panel of a phone, which covers half of the page.
+    private var sheet: Bool = false
+
+    private var tree: parts.FileTree
+    private var tabs: parts.FileTabs
+    private var trail: parts.Trail
+    private var finder: parts.Finder
+    private var pages: parts.PageTabs
+    private var notes: parts.NoteList
+    private var output: parts.Output
+    private var sideEdge: parts.Edge
+    private var panelEdge: parts.Edge
+    private var palette: parts.Palette
+    private var menu: parts.Tool
+    private var play: parts.Tool
+    private var stop: parts.Tool
+    private var more: parts.Tool
+    private var panelTool: parts.Tool
+    private var add: parts.Tool
+    private var shut: parts.Tool
+
+    constructor(style: look.Look, project: String) {
+        super()
+        this.look = style
+        this.project = project
+        this.tree = parts.FileTree(style)
+        this.tabs = parts.FileTabs(style)
+        this.trail = parts.Trail(style)
+        this.finder = parts.Finder(style, "Search files and commands")
+        this.pages = parts.PageTabs(style, ["Problems", "Output", "Search"])
+        this.notes = parts.NoteList(style)
+        this.output = parts.Output(style)
+        this.sideEdge = parts.Edge(style, true)
+        this.panelEdge = parts.Edge(style, false)
+        this.palette = parts.Palette(style)
+        this.menu = parts.Tool(style, "left panel")
+        this.play = parts.Tool(style, "play", "Run", style.colors.good)
+        this.stop = parts.Tool(style, "stop")
+        this.more = parts.Tool(style, "more")
+        this.panelTool = parts.Tool(style, "bottom panel")
+        this.add = parts.Tool(style, "plus")
+        this.shut = parts.Tool(style, "close")
+    }
+
+    private fn read(folder: String) -> [parts.Entry] {
+        let folders: [parts.Entry] = []
+        let files: [parts.Entry] = []
+        let names = match fs.list(folder) { Ok(value) => value, Err(message) => [] }
+        for name in names {
+            if strings.startsWith(name, ".") || name == "build" { continue }
+            let full = path.join(folder, name)
+            let isFolder = match fs.info(full) { Ok(info) => match info.kind { Directory => true, _ => false }, Err(message) => false }
+            if isFolder { folders.push(parts.Entry(name, full, true)) } else { files.push(parts.Entry(name, full, false)) }
+        }
+        for file in files { folders.push(file) }
+        return folders
+    }
+    private fn open(file: String) {
+        for i in 0..this.sheets.length { if this.sheets[i].path == file { this.show(i); return } }
+        match fs.readText(file) {
+            Ok(content) => {
+                let document = code.Document(content, code.languageOf(file))
+                this.sheets.push(parts.Sheet(path.name(file), file, document, document.version))
+                this.show(this.sheets.length - 1)
+            }
+            Err(message) => {}
+        }
+    }
+    private fn show(index: Int) {
+        this.current = index
+        this.tabs.selected = index
+        let sheet = this.sheets[index]
+        this.area.document = sheet.document
+        this.tree.chosen = sheet.path
+        var inside = sheet.path
+        if strings.startsWith(inside, this.project + "/") { inside = substring(inside, this.project.length + 1, inside.length - this.project.length - 1) }
+        this.trail.steps = strings.split(inside, "/")
+        this.area.marks = []
+        for note in this.notes.notes {
+            if strings.endsWith(sheet.path, note.path) {
+                this.area.marks.push(code.Mark(note.line - 1, note.column - 1, note.column + 2, note.text, match note.error { true => this.look.colors.error, false => this.look.colors.warning }))
+            }
+        }
+    }
+    private fn close(index: Int) {
+        this.sheets.remove(index)
+        if this.sheets.length > 0 { this.show(int(min(this.current, this.sheets.length - 1))) }
+    }
+    private fn gather(folder: String, inside: String, hits: [parts.Hit]) {
+        for entry in this.read(folder) {
+            if entry.folder { this.gather(entry.path, match inside { "" => entry.name, _ => inside + "/" + entry.name }, hits) }
+            else { hits.push(parts.Hit(entry.name, inside, "", fn() { this.open(entry.path) })) }
+        }
+    }
+    private fn findFile() {
+        let hits: [parts.Hit] = []
+        this.gather(this.project, "", hits)
+        this.palette.open("Search files by name", hits)
+        this.root.focus.focus(this.palette.field)
+    }
+    private fn findCommand() {
+        this.palette.open("Run a command", [
+            parts.Hit("Run the project", "", "F5", fn() { this.page(1) }),
+            parts.Hit("Show or hide the files", "", "Ctrl B", fn() { this.sideShown = !this.sideShown }),
+            parts.Hit("Show or hide the panel", "", "Ctrl J", fn() { this.togglePanel() }),
+            parts.Hit("Show problems", "", "Ctrl Shift M", fn() { this.page(0) }),
+            parts.Hit("Close the file", "", "Ctrl W", fn() { this.close(this.current) })
+        ])
+        this.root.focus.focus(this.palette.field)
+    }
+    private fn page(index: Int) { this.pages.selected = index; if this.compact() { this.sheet = true } else { this.panelShown = true } }
+    private fn togglePanel() { if this.compact() { this.sheet = !this.sheet; this.drawer = false } else { this.panelShown = !this.panelShown } }
+
+    override fn init() {
+        gfx.scaleMode("expand")
+        gfx.sharp()
+        gfx.antialias(4)
+        display.keyboardPan(false)
+        let style = this.look
+        style.plain = [fonts.load("inter.ttf", 13)]
+        style.small = [fonts.load("inter.ttf", 12)]
+        style.mono = [fonts.load("jetbrains-mono.ttf", 13)]
+        this.root.theme.useFont(style.plain[0])
+        this.root.theme.focus = style.colors.accent
+        this.area.typeface = style.mono
+        this.area.colors = style.colors.code
+        this.area.spacing = 8
+        this.area.skin = [parts.PageSkin(style)]
+
+        this.tree.reader = fn(entry: parts.Entry) { entry.children = this.read(entry.path) }
+        this.tree.badges = fn(file: String) -> Int {
+            var count = 0
+            for note in this.notes.notes { if note.error && strings.endsWith(file, note.path) { count += 1 } }
+            return count
+        }
+        this.tree.picked.connect(fn(entry: parts.Entry) { this.open(entry.path); this.drawer = false })
+        this.tabs.picked.connect(fn(index: Int) { this.show(index) })
+        this.tabs.closed.connect(fn(index: Int) { this.close(index) })
+        this.pages.picked.connect(fn(index: Int) { this.page(index) })
+        this.sideEdge.moved.connect(fn(by: Float) { this.sideWidth = clamp(this.sideWidth + by, 160, 480) })
+        this.panelEdge.moved.connect(fn(by: Float) { this.panelHeight = clamp(this.panelHeight - by, 80, canvasHeight() - 240) })
+        this.menu.clicked.connect(fn(on: Bool) {
+            if this.compact() { this.drawer = !this.drawer } else { this.sideShown = !this.sideShown }
+        })
+        this.panelTool.clicked.connect(fn(on: Bool) { this.togglePanel() })
+        this.finder.clicked.connect(fn(on: Bool) { this.findFile() })
+        this.palette.closed.connect(fn(on: Bool) { this.root.focus.focus(this.area) })
+        this.shut.clicked.connect(fn(on: Bool) { this.togglePanel() })
+
+        let controls: [ui.Control] = [this.area, this.trail, this.tabs, this.panelEdge, this.pages, this.notes, this.output, this.shut,
+                        this.tree, this.add, this.sideEdge, this.menu, this.finder, this.play, this.stop, this.panelTool, this.more, this.palette]
+        for control in controls { this.root.add(control) }
+        this.sample()
+    }
+    // Until the compiler answers, the problems are examples.
+    private fn sample() {
+        this.notes.notes = [parts.Note(true, "unknown variable 'way'", "src/air.rook", 23, 20),
+                            parts.Note(false, "the import 'strings' is not used", "src/view.rook", 10, 8)]
+        this.pages.counts = [2, 0, 0]
+        let c = this.look.colors
+        this.output.lines = [parts.Line("$ rook run --watch", c.faint), parts.Line("Compiled 4 files in 38 ms", c.text),
+                             parts.Line("Watching for changes", c.good)]
+        this.tree.entries = this.read(this.project)
+        for entry in this.tree.entries { if entry.name == "src" { this.tree.toggle(entry) } }
+        this.tree.refresh()
+        for name in ["src/main.rook", "src/view.rook", "rook.json", "src/air.rook"] { this.open(path.join(this.project, name)) }
+        if this.sheets.length > 1 {
+            this.sheets[1].stored = -1
+            this.root.focus.focus(this.area)
+        }
+    }
+
+    private fn compact() -> Bool { return canvasWidth() < 900 }
+    private fn arrange() {
+        let safe = display.safeArea()
+        let compact = this.compact()
+        this.look.touch = compact
+        let head = match compact { true => 44.0, false => 36.0 }
+        let foot = match compact { true => 0.0, false => 24.0 }
+        let top = safe.y + head
+        let bottom = safe.y + safe.h - foot
+        let button = head - 6
+
+        this.palette.place(safe.x, safe.y, safe.w, safe.h)
+        var right = safe.x + safe.w - 6
+        let line = safe.y + 3
+        this.menu.icon = match compact { true => "menu", false => "left panel" }
+        this.menu.lit = this.sideShown && !compact
+        this.menu.place(safe.x + 6, line, button, button)
+        right -= button
+        this.more.place(right, line, button, button)
+        right -= button
+        this.panelTool.place(right, line, button, button)
+        this.panelTool.lit = match compact { true => this.sheet, false => this.panelShown }
+        right -= button + 8
+        this.stop.place(right, line, button, button)
+        this.stop.enabled = false
+        let wide = this.play.wide(button)
+        right -= wide
+        this.play.place(right, line, wide, button)
+        this.finder.visible = !compact
+        let room = min(460, safe.w * 0.34)
+        this.finder.place(floor(safe.x + (safe.w - room) / 2), safe.y + 5, floor(room), head - 10)
+
+        var left = safe.x
+        this.tree.visible = this.sideShown && !compact || compact && this.drawer
+        this.add.visible = this.tree.visible
+        this.sideEdge.visible = this.sideShown && !compact
+        if this.tree.visible {
+            let wide = match compact { true => min(300, safe.w * 0.7), false => this.sideWidth }
+            this.tree.place(left, top + 32, wide, bottom - top - 32)
+            this.add.place(left + wide - 34, top + 2, 28, 28)
+            if !compact { left += wide; this.sideEdge.place(left - 3, top, 7, bottom - top); left += 1 }
+        }
+        let width = safe.x + safe.w - left
+        var low = bottom
+        let panel = match compact { true => this.sheet, false => this.panelShown }
+        let tall = match compact { true => floor(safe.h * 0.45), false => this.panelHeight }
+        let titles = match compact { true => 40.0, false => 32.0 }
+        this.panelEdge.visible = panel
+        this.pages.visible = panel
+        this.shut.visible = panel
+        this.notes.visible = panel && this.pages.selected == 0
+        this.output.visible = panel && this.pages.selected == 1
+        if panel {
+            low -= tall
+            this.panelEdge.place(left, low - 3, width, 7)
+            this.pages.place(left, low + 1, width - 40, titles)
+            this.shut.place(left + width - titles - 2, low + 3, titles - 4, titles - 4)
+            this.notes.place(left, low + titles + 2, width, tall - titles - 2)
+            this.output.place(left, low + titles + 2, width, tall - titles - 2)
+        }
+        let tab = match compact { true => 40.0, false => 34.0 }
+        this.tabs.sheets = this.sheets
+        this.tabs.place(left, top, width, tab)
+        this.trail.visible = !compact && this.sheets.length > 0
+        let path = match compact { true => 0.0, false => 26.0 }
+        this.trail.place(left, top + tab, width, path)
+        this.area.visible = this.sheets.length > 0
+        this.area.place(left, top + tab + path, width, low - top - tab - path)
+    }
+    override fn update(dt: Float) {
+        this.arrange()
+        if down("left ctrl") || down("right ctrl") || down("ctrl") {
+            if pressed("p") { if down("left shift") || down("right shift") || down("shift") { this.findCommand() } else { this.findFile() } }
+            if pressed("b") { this.sideShown = !this.sideShown }
+            if pressed("j") { this.togglePanel() }
+            if pressed("w") && this.sheets.length > 0 { this.close(this.current) }
+        }
+        this.root.update()
+    }
+    private fn status(y: Float, x: Float, width: Float) {
+        let c = this.look.colors
+        look.fill(x, y, width, 24, c.frame)
+        look.fill(x, y, width, 1, c.line)
+        var errors = 0
+        var warnings = 0
+        for note in this.notes.notes { if note.error { errors += 1 } else { warnings += 1 } }
+        var at = x + 12
+        look.icon("error", at, y + 5, 14, match errors > 0 { true => c.error, false => c.faint })
+        this.look.note("${errors}", at + 19, y, 25, c.muted)
+        at += 40
+        look.icon("warning", at, y + 5, 14, match warnings > 0 { true => c.warning, false => c.faint })
+        this.look.note("${warnings}", at + 19, y, 25, c.muted)
+        if this.sheets.length == 0 { return }
+        let caret = this.area.document.caret
+        var right = x + width - 14
+        for part in ["UTF-8", "Spaces: 4", "Ln ${caret.line + 1}, Col ${caret.column + 1}"] {
+            right -= this.look.noteWidth(part)
+            this.look.note(part, right, y, 25, c.muted)
+            right -= 22
+        }
+    }
+    override fn draw() {
+        let c = this.look.colors
+        clear(c.page)
+        let safe = display.safeArea()
+        let compact = this.compact()
+        let head = match compact { true => 44.0, false => 36.0 }
+        let foot = match compact { true => 0.0, false => 24.0 }
+        look.fill(0, 0, canvasWidth(), safe.y + head, c.frame)
+        look.fill(0, 0, safe.x, canvasHeight(), c.frame)
+        look.fill(0, safe.y + head - 1, canvasWidth(), 1, c.line)
+        this.look.write(path.name(this.project), this.menu.x + this.menu.width + 8, safe.y, head, c.text)
+        if foot > 0 { this.status(safe.y + safe.h - foot, 0, canvasWidth()) }
+        if this.tree.visible && !compact {
+            look.fill(safe.x, safe.y + head, this.sideWidth, safe.h - head - foot, c.side)
+            this.look.note("Files", safe.x + 14, safe.y + head + 2, 28, c.muted)
+        }
+        if this.pages.visible { look.fill(this.pages.x, this.pages.y, canvasWidth(), safe.y + safe.h - foot - this.pages.y, c.side) }
+        if this.sheets.length == 0 { this.empty() }
+        if compact && this.drawer {
+            this.tree.visible = false
+            this.add.visible = false
+            this.root.draw()
+            this.tree.visible = true
+            this.add.visible = true
+            gfx.rectangle(0, safe.y + head, canvasWidth(), canvasHeight(), gfx.Color(0, 0.5))
+            look.fill(0, safe.y + head, safe.x + this.tree.width, canvasHeight(), c.side)
+            look.fill(safe.x + this.tree.width, safe.y + head, 1, canvasHeight(), c.line)
+            this.look.note("Files", safe.x + 14, safe.y + head + 2, 28, c.muted)
+            this.tree.drawTree()
+            this.add.drawTree()
+        } else { this.root.draw() }
+    }
+    private fn empty() {
+        let c = this.look.colors
+        let x = this.tabs.x + this.tabs.width / 2
+        let y = this.tabs.y + 120
+        let rows = [["Open a file", "Ctrl P"], ["Run a command", "Ctrl Shift P"], ["Search the project", "Ctrl Shift F"], ["Run the project", "F5"]]
+        for i in 0..rows.length {
+            let name = rows[i][0]
+            this.look.write(name, x - 16 - this.look.width(name), y + i * 30, 30, c.muted)
+            this.look.note(rows[i][1], x + 16, y + i * 30, 30, c.text)
+        }
+    }
+}
+
+fn main() {
+    let args = env.args()
+    let project = match args.length > 0 { true => args[0], false => match env.currentDir() { Ok(value) => value, Err(message) => "." } }
+    let style = look.Look()
+    if setting("CASIDE_THEME") == "light" { style.colors = look.light() }
+    var width = 1280
+    var height = 800
+    var scale = 1
+    match setting("CASIDE_SIZE") {
+        "phone" => { width = 772; height = 360; scale = 2 }
+        "laptop" => { width = 1807; height = 910 }
+        _ => {}
+    }
+    let config = GameConfig(width, height, "CASIDE", scale)
+    config.resizable = true
+    config.quitOnEscape = false
+    config.pauseOnBlur = false
+    runWithConfig(Shell(style, project), config)
+}
+fn setting(name: String) -> String { return match env.get(name) { Some(value) => value, None => "" } }

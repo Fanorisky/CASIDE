@@ -1,0 +1,568 @@
+namespace parts
+// The controls of the window. They are flat and only show a background where something happens.
+import game
+import game.events as events
+import game.graphics as gfx
+import game.input as input
+import game.ui as ui
+import game.ui.code as code
+import look
+import strings
+
+class Part extends ui.Control {
+    var look: look.Look
+    private var keyed: Bool = false
+    constructor(style: look.Look) { super(); this.look = style }
+    protected override fn staysInside() -> Bool { return true }
+    override fn focusEntered() { this.keyed = true }
+    // The ring for people who use the keyboard. A click shows none.
+    protected fn ring(box: Box) {
+        if !this.focused || down("mouse1") { this.keyed = false }
+        if this.keyed { gfx.outline(box.x + 1, box.y + 1, box.w - 2, box.h - 2, 1.5, gfx.Color(this.look.colors.accent), 4) }
+    }
+    protected fn over(box: Box) -> Bool { return this.hovered && box.contains(mouseX(), mouseY()) }
+}
+
+// A picture that reacts, with a word beside it if there is one.
+class Tool extends Part {
+    var icon: String
+    var label: String = ""
+    var tint: Int = -1
+    var lit: Bool = false
+    var clicked: events.Signal<Bool> = events.Signal<Bool>()
+    constructor(style: look.Look, icon: String, label: String = "", tint: Int = -1) {
+        super(style)
+        this.icon = icon
+        this.label = label
+        this.tint = tint
+        this.focusable = true
+    }
+    fn wide(height: Float) -> Float {
+        if this.label == "" { return height }
+        return 30 + this.look.width(this.label) + 8
+    }
+    override fn activate() { this.clicked.emit(true) }
+    override fn draw() {
+        let c = this.look.colors
+        let box = Box(this.x + 1, this.y + 1, this.width - 2, this.height - 2)
+        if this.pushed { gfx.roundedRect(box.x, box.y, box.w, box.h, 4, gfx.Color(c.press)) }
+        else if this.hovered { gfx.roundedRect(box.x, box.y, box.w, box.h, 4, gfx.Color(c.hover)) }
+        var color = match this.lit || this.hovered { true => c.text, false => c.muted }
+        if this.tint >= 0 { color = this.tint }
+        let size = match this.look.touch { true => 20.0, false => 16.0 }
+        let left = match this.label == "" { true => (this.width - size) / 2, false => 8.0 }
+        look.icon(this.icon, floor(this.x + left), floor(this.y + (this.height - size) / 2), size, color)
+        if this.label != "" { this.look.write(this.label, this.x + left + size + 6, this.y, this.height, c.text) }
+        this.ring(box)
+    }
+}
+
+// The search field in the middle of the header, which opens the list of files and commands.
+class Finder extends Part {
+    var text: String
+    var hint: String = "Ctrl P"
+    var clicked: events.Signal<Bool> = events.Signal<Bool>()
+    constructor(style: look.Look, text: String) { super(style); this.text = text; this.focusable = true }
+    override fn activate() { this.clicked.emit(true) }
+    override fn draw() {
+        let c = this.look.colors
+        gfx.roundedRect(this.x, this.y, this.width, this.height, 5, gfx.Color(match this.hovered { true => c.press, false => c.hover }))
+        gfx.outline(this.x, this.y, this.width, this.height, 1, gfx.Color(c.line), 5)
+        look.icon("search", this.x + 9, floor(this.y + (this.height - 14) / 2), 14, c.muted)
+        let keys = this.look.noteWidth(this.hint)
+        this.look.write(this.look.cut(this.text, this.width - 60 - keys), this.x + 30, this.y, this.height, c.muted)
+        this.look.note(this.hint, this.x + this.width - keys - 10, this.y, this.height, c.faint)
+        this.ring(this.bounds())
+    }
+}
+
+class Sheet {
+    var name: String
+    var path: String
+    var document: code.Document
+    var stored: Int = 0
+    fn dirty() -> Bool { return this.document.version != this.stored }
+}
+struct Picture { var icon: String; var color: Int }
+fn picture(name: String, c: look.Palette) -> Picture {
+    let lower = strings.lower(name)
+    if strings.endsWith(lower, ".rook") { return Picture("code", c.accent) }
+    if strings.endsWith(lower, ".rksl") || strings.endsWith(lower, ".glsl") { return Picture("shader", c.picture) }
+    if strings.endsWith(lower, ".json") || strings.endsWith(lower, ".cdb") { return Picture("braces", c.data) }
+    for end in [".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif"] { if strings.endsWith(lower, end) { return Picture("picture", c.picture) } }
+    for end in [".wav", ".ogg", ".mp3", ".flac"] { if strings.endsWith(lower, end) { return Picture("sound", c.sound) } }
+    for end in [".md", ".txt"] { if strings.endsWith(lower, end) { return Picture("text", c.muted) } }
+    return Picture("file", c.faint)
+}
+
+// The open files. Titles keep their width, and the row scrolls when there are too many.
+class FileTabs extends Part {
+    var sheets: [Sheet] = []
+    var selected: Int = 0
+    var picked: events.Signal<Int> = events.Signal<Int>()
+    var closed: events.Signal<Int> = events.Signal<Int>()
+    private var scroll: Float = 0
+    private var seen: Int = -1
+    constructor(style: look.Look) { super(style); this.focusable = true }
+    private fn wide(index: Int) -> Float {
+        return this.look.width(this.sheets[index].name) + match this.look.touch { true => 84.0, false => 68.0 }
+    }
+    private fn boxOf(index: Int) -> Box {
+        var x = this.x - this.scroll
+        for i in 0..index { x += this.wide(i) }
+        return Box(x, this.y, this.wide(index), this.height)
+    }
+    private fn crossOf(box: Box) -> Box {
+        let size = match this.look.touch { true => 32.0, false => 20.0 }
+        return Box(box.x + box.w - size - 6, box.y + (box.h - size) / 2, size, size)
+    }
+    override fn pointerClick(x: Float, y: Float) {
+        for i in 0..this.sheets.length {
+            let box = this.boxOf(i)
+            if !box.contains(x, y) { continue }
+            if this.crossOf(box).contains(x, y) { this.closed.emit(i) } else { this.picked.emit(i) }
+            return
+        }
+    }
+    override fn adjust(step: Int) { this.picked.emit(int(clamp(this.selected + step, 0, this.sheets.length - 1))) }
+    override fn update() {
+        if this.sheets.length == 0 { return }
+        if this.hovered { this.scroll -= (mouseWheelY() - mouseWheelX()) * 48 }
+        if this.seen != this.selected {
+            this.seen = this.selected
+            let box = this.boxOf(this.selected)
+            let left = box.x - this.x + this.scroll
+            this.scroll = clamp(this.scroll, min(left, left + box.w - this.width), left)
+        }
+        let last = this.boxOf(this.sheets.length - 1)
+        this.scroll = clamp(this.scroll, 0, max(0, last.x + last.w - this.x + this.scroll - this.width))
+    }
+    override fn draw() {
+        let c = this.look.colors
+        look.fill(this.x, this.y, this.width, this.height, c.frame)
+        look.fill(this.x, this.y + this.height - 1, this.width, 1, c.line)
+        gfx.push()
+        gfx.clip(this.x, this.y, this.width, this.height)
+        for i in 0..this.sheets.length {
+            let sheet = this.sheets[i]
+            let box = this.boxOf(i)
+            let current = i == this.selected
+            let over = this.over(box)
+            if current {
+                look.fill(box.x, box.y, box.w, box.h, c.page)
+                look.fill(box.x, box.y, box.w, 1, c.accent)
+            } else if over { look.fill(box.x, box.y, box.w, box.h - 1, c.hover) }
+            look.fill(box.x + box.w - 1, box.y, 1, box.h, c.line)
+            let kind = picture(sheet.name, c)
+            look.icon(kind.icon, box.x + 12, floor(box.y + (box.h - 14) / 2), 14, kind.color)
+            this.look.write(sheet.name, box.x + 33, box.y, box.h, match current || over { true => c.text, false => c.muted })
+            let cross = this.crossOf(box)
+            if this.over(cross) { gfx.roundedRect(cross.x, cross.y, cross.w, cross.h, 4, gfx.Color(c.press)) }
+            let middle = Vec2(cross.x + cross.w / 2 - 7, floor(cross.y + cross.h / 2 - 7))
+            if sheet.dirty() && !this.over(cross) { look.icon("dot", middle.x, middle.y, 14, c.text) }
+            else if current || over || this.look.touch { look.icon("close", middle.x, middle.y, 14, c.muted) }
+        }
+        gfx.pop()
+        if this.focused && this.sheets.length > 0 { this.ring(this.boxOf(this.selected)) }
+    }
+}
+
+class Entry {
+    var name: String
+    var path: String
+    var folder: Bool
+    var depth: Int = 0
+    var open: Bool = false
+    var read: Bool = false
+    var children: [Entry] = []
+}
+
+// Files and folders. Only the rows on the screen are drawn.
+class FileTree extends Part {
+    var entries: [Entry] = []
+    var chosen: String = ""
+    // How many mistakes a file has, by its path.
+    var badges: fn(String) -> Int = fn(path: String) -> Int { return 0 }
+    // Reads the content of a folder when it opens for the first time.
+    var reader: fn(Entry) = fn(entry: Entry) {}
+    var picked: events.Signal<Entry> = events.Signal<Entry>()
+    private var rows: [Entry] = []
+    private var current: Int = 0
+    private var scroll: Float = 0
+    private var held: Float = -1
+    private var moved: Bool = false
+    constructor(style: look.Look) { super(style); this.focusable = true }
+    private fn walk(entries: [Entry], depth: Int) {
+        for entry in entries {
+            entry.depth = depth
+            this.rows.push(entry)
+            if entry.open { this.walk(entry.children, depth + 1) }
+        }
+    }
+    fn refresh() { this.rows.clear(); this.walk(this.entries, 0) }
+    fn toggle(entry: Entry) {
+        let reader = this.reader
+        if !entry.read { entry.read = true; reader(entry) }
+        entry.open = !entry.open
+        this.refresh()
+    }
+    private fn use(index: Int) {
+        if index < 0 || index >= this.rows.length { return }
+        this.current = index
+        let entry = this.rows[index]
+        if entry.folder { this.toggle(entry); return }
+        this.chosen = entry.path
+        this.picked.emit(entry)
+    }
+    private fn limit() -> Float { return max(0, this.rows.length * this.look.row() + 8 - this.height) }
+    override fn holdsPointer() -> Bool { return true }
+    override fn pointerClick(x: Float, y: Float) {
+        if !this.look.touch { this.use(int(floor((y - this.y + this.scroll) / this.look.row()))) }
+    }
+    override fn activate() { this.use(this.current) }
+    override fn keepsFocus() -> Bool { return true }
+    override fn update() {
+        let row = this.look.row()
+        if this.hovered { this.scroll -= mouseWheelY() * row * 3 }
+        if this.look.touch {
+            if this.hovered && pressed("mouse1") { this.held = mouseY(); this.moved = false }
+            if this.held >= 0 && down("mouse1") {
+                if abs(mouseY() - this.held) > 6 { this.moved = true }
+                if this.moved { this.scroll -= mouseY() - this.held; this.held = mouseY() }
+            } else if this.held >= 0 {
+                if !this.moved { this.use(int(floor((this.held - this.y + this.scroll) / row))) }
+                this.held = -1
+            }
+        }
+        if this.focused && this.rows.length > 0 {
+            let before = this.current
+            if ui.typed("down") { this.current += 1 }
+            if ui.typed("up") { this.current -= 1 }
+            this.current = int(clamp(this.current, 0, this.rows.length - 1))
+            let entry = this.rows[this.current]
+            if entry.folder && (pressed("right") && !entry.open || pressed("left") && entry.open) { this.toggle(entry) }
+            if pressed("enter") { this.use(this.current) }
+            if this.current != before { this.scroll = clamp(this.scroll, (this.current + 1) * row - this.height, this.current * row) }
+        }
+        this.scroll = clamp(this.scroll, 0, this.limit())
+    }
+    override fn draw() {
+        let c = this.look.colors
+        let row = this.look.row()
+        let step = match this.look.touch { true => 18.0, false => 14.0 }
+        gfx.push()
+        gfx.clip(this.x, this.y, this.width, this.height)
+        let from = int(floor(this.scroll / row))
+        for i in from..int(min(this.rows.length, from + ceil(this.height / row) + 1)) {
+            let entry = this.rows[i]
+            let y = floor(this.y + i * row - this.scroll)
+            let box = Box(this.x, y, this.width, row)
+            let current = entry.path == this.chosen
+            if current { look.fill(this.x, y, this.width, row, c.chosen) }
+            else if this.over(box) { look.fill(this.x, y, this.width, row, c.hover) }
+            for level in 0..entry.depth { look.fill(this.x + 15 + level * step, y, 1, row, c.line) }
+            let x = this.x + 8 + entry.depth * step
+            var color = c.muted
+            if current { color = c.text }
+            if entry.folder {
+                look.icon(match entry.open { true => "down", false => "right" }, x, floor(y + (row - 14) / 2), 14, c.faint)
+                look.icon(match entry.open { true => "folder open", false => "folder" }, x + 17, floor(y + (row - 15) / 2), 15, c.muted)
+                color = c.text
+            } else {
+                let kind = picture(entry.name, c)
+                look.icon(kind.icon, x + 17, floor(y + (row - 14) / 2), 14, kind.color)
+            }
+            let badges = this.badges
+            let wrong = badges(entry.path)
+            if wrong > 0 {
+                color = c.error
+                let count = "${wrong}"
+                this.look.note(count, this.x + this.width - 12 - this.look.noteWidth(count), y, row, c.error)
+            }
+            this.look.write(this.look.cut(entry.name, this.x + this.width - x - 62), x + 38, y, row, color)
+            if this.focused && i == this.current { this.ring(box) }
+        }
+        gfx.pop()
+        if this.limit() > 0 && this.hovered {
+            let whole = this.height + this.limit()
+            gfx.roundedRect(this.x + this.width - 7, this.y + this.scroll / whole * this.height, 4, this.height * this.height / whole, 2, gfx.Color(c.strong))
+        }
+    }
+}
+
+// Words with a line below the chosen one, for the pages of a panel.
+class PageTabs extends Part {
+    var items: [String]
+    var counts: [Int] = []
+    var selected: Int = 0
+    var picked: events.Signal<Int> = events.Signal<Int>()
+    constructor(style: look.Look, items: [String]) { super(style); this.items = items; this.focusable = true }
+    private fn boxOf(index: Int) -> Box {
+        var x = this.x + 4
+        for i in 0..index { x += this.wide(i) }
+        return Box(x, this.y, this.wide(index), this.height)
+    }
+    private fn count(index: Int) -> String {
+        if index >= this.counts.length || this.counts[index] == 0 { return "" }
+        return "${this.counts[index]}"
+    }
+    private fn wide(index: Int) -> Float {
+        var wide = this.look.width(this.items[index]) + 20
+        if this.count(index) != "" { wide += this.look.noteWidth(this.count(index)) + 16 }
+        return wide
+    }
+    override fn pointerClick(x: Float, y: Float) {
+        for i in 0..this.items.length { if this.boxOf(i).contains(x, y) { this.picked.emit(i) } }
+    }
+    override fn adjust(step: Int) { this.picked.emit(int(clamp(this.selected + step, 0, this.items.length - 1))) }
+    override fn draw() {
+        let c = this.look.colors
+        for i in 0..this.items.length {
+            let box = this.boxOf(i)
+            let current = i == this.selected
+            this.look.write(this.items[i], box.x + 10, box.y, box.h, match current || this.over(box) { true => c.text, false => c.muted })
+            let count = this.count(i)
+            if count != "" {
+                let wide = this.look.noteWidth(count) + 10
+                let x = box.x + box.w - wide - 7
+                gfx.roundedRect(x, floor(box.y + box.h / 2 - 8), wide, 16, 8, gfx.Color(c.press))
+                this.look.note(count, x + 5, floor(box.y + box.h / 2 - 8), 16, c.text)
+            }
+            if current { look.fill(box.x + 10, box.y + box.h - 2, box.w - 20, 2, c.accent) }
+        }
+        if this.focused { this.ring(this.boxOf(this.selected)) }
+    }
+}
+
+class Note {
+    var error: Bool
+    var text: String
+    var path: String
+    var line: Int
+    var column: Int
+}
+// Mistakes, one in each row.
+class NoteList extends Part {
+    var notes: [Note] = []
+    var picked: events.Signal<Note> = events.Signal<Note>()
+    constructor(style: look.Look) { super(style); this.focusable = true }
+    override fn pointerClick(x: Float, y: Float) {
+        let index = int(floor((y - this.y - 4) / this.look.row()))
+        if index >= 0 && index < this.notes.length { this.picked.emit(this.notes[index]) }
+    }
+    override fn draw() {
+        let c = this.look.colors
+        let row = this.look.row()
+        if this.notes.length == 0 {
+            look.icon("check", this.x + 14, this.y + 12, 16, c.good)
+            this.look.write("No problems in this project", this.x + 38, this.y + 8, row, c.muted)
+        }
+        gfx.push()
+        gfx.clip(this.x, this.y, this.width, this.height)
+        for i in 0..this.notes.length {
+            let note = this.notes[i]
+            let y = this.y + 4 + i * row
+            if this.over(Box(this.x, y, this.width, row)) { look.fill(this.x, y, this.width, row, c.hover) }
+            look.icon(match note.error { true => "error", false => "warning" }, this.x + 14, floor(y + (row - 14) / 2), 14,
+                      match note.error { true => c.error, false => c.warning })
+            let place = "${note.path}:${note.line}:${note.column}"
+            let wide = this.look.noteWidth(place)
+            let shown = this.look.cut(note.text, this.width - 38 - wide - 32)
+            this.look.write(shown, this.x + 38, y, row, c.text)
+            this.look.note(place, this.x + 38 + this.look.width(shown) + 14, y, row, c.faint)
+        }
+        gfx.pop()
+    }
+}
+
+struct Line { var text: String; var color: Int }
+// What a running program writes.
+class Output extends Part {
+    var lines: [Line] = []
+    constructor(style: look.Look) { super(style) }
+    override fn draw() {
+        gfx.push()
+        gfx.clip(this.x, this.y, this.width, this.height)
+        let font = this.look.mono[0]
+        let row = 19
+        let first = int(max(0, this.lines.length - floor((this.height - 8) / row)))
+        for i in first..this.lines.length {
+            font.draw(this.lines[i].text, this.x + 14, floor(this.y + 8 + (i - first) * row), gfx.Color(this.lines[i].color))
+        }
+        gfx.pop()
+    }
+}
+
+// The way to the open file.
+class Trail extends Part {
+    var steps: [String] = []
+    constructor(style: look.Look) { super(style) }
+    override fn draw() {
+        let c = this.look.colors
+        look.fill(this.x, this.y, this.width, this.height, c.page)
+        var x = this.x + 14
+        for i in 0..this.steps.length {
+            let last = i == this.steps.length - 1
+            this.look.note(this.steps[i], x, this.y, this.height, match last { true => c.muted, false => c.faint })
+            x += this.look.noteWidth(this.steps[i]) + 4
+            if !last { look.icon("right", x, floor(this.y + (this.height - 12) / 2), 12, c.faint); x += 16 }
+        }
+    }
+}
+
+// A line between two parts that the pointer can move. It is wider than it looks.
+class Edge extends Part {
+    var vertical: Bool
+    var moved: events.Signal<Float> = events.Signal<Float>()
+    private var last: Float = 0
+    private var dragging: Bool = false
+    constructor(style: look.Look, vertical: Bool) { super(style); this.vertical = vertical; this.focusable = false }
+    override fn holdsPointer() -> Bool { return true }
+    override fn update() {
+        let at = match this.vertical { true => mouseX(), false => mouseY() }
+        if this.hovered && pressed("mouse1") { this.dragging = true; this.last = at }
+        if !down("mouse1") { this.dragging = false }
+        if this.dragging && at != this.last { this.moved.emit(at - this.last); this.last = at }
+        if (this.hovered || this.dragging) && !this.look.touch { input.cursorShape(match this.vertical { true => "resize-x", false => "resize-y" }) }
+    }
+    override fn draw() {
+        let c = this.look.colors
+        let lit = this.hovered || this.dragging
+        let color = match lit { true => c.accent, false => c.line }
+        let size = match lit { true => 2.0, false => 1.0 }
+        if this.vertical { look.fill(floor(this.x + this.width / 2), this.y, size, this.height, color) }
+        else { look.fill(this.x, floor(this.y + this.height / 2), this.width, size, color) }
+    }
+}
+
+// Gives the editor the colors of the window, without a frame around it.
+class PageSkin extends ui.Skin {
+    var look: look.Look
+    override fn themed(theme: ui.Theme) -> ui.Theme {
+        let c = this.look.colors
+        let own = ui.Theme()
+        own.field = c.page
+        own.surface = c.raised
+        own.foreground = c.text
+        own.muted = c.faint
+        own.accent = c.accent
+        own.hover = c.press
+        own.typeface = theme.typeface
+        return own
+    }
+    override fn surface(control: ui.Control, fill: Int, radius: Float) -> Bool {
+        look.fill(control.x, control.y, control.width, control.height, this.look.colors.page)
+        return true
+    }
+}
+
+class FlatSkin extends ui.Skin {
+    override fn surface(control: ui.Control, fill: Int, radius: Float) -> Bool { return true }
+}
+class Hit {
+    var name: String
+    var detail: String
+    var keys: String = ""
+    var run: fn()
+}
+// A list of files or commands that gets shorter while typing.
+class Palette extends Part {
+    var field: ui.TextInput = ui.TextInput(0, 0, 0, 0)
+    var all: [Hit] = []
+    var closed: events.Signal<Bool> = events.Signal<Bool>()
+    private var found: [Hit] = []
+    private var pointer: Float = -1
+    private var hint: String = ""
+    private var current: Int = 0
+    constructor(style: look.Look) {
+        super(style)
+        this.visible = false
+        this.modal = true
+        this.field.skin = [FlatSkin()]
+        this.field.changed.connect(fn(value: String) { this.search(value) })
+        this.add(this.field)
+    }
+    // Whether the letters appear in this order. A name that starts with them comes first.
+    private fn rate(hit: Hit, wanted: String) -> Int {
+        let name = strings.lower(hit.name)
+        if strings.startsWith(name, wanted) { return 3 }
+        if strings.contains(name, wanted) { return 2 }
+        let whole = strings.lower(hit.detail + "/" + hit.name)
+        var at = 0
+        for i in 0..whole.length { if at < wanted.length && substring(whole, i, 1) == substring(wanted, at, 1) { at += 1 } }
+        return match at == wanted.length { true => 1, false => 0 }
+    }
+    fn search(value: String) {
+        this.current = 0
+        this.found.clear()
+        let wanted = strings.lower(value)
+        for level in 0..3 {
+            for hit in this.all { if this.found.length < 200 && this.rate(hit, wanted) == 3 - level { this.found.push(hit) } }
+        }
+    }
+    fn open(hint: String, hits: [Hit]) {
+        this.all = hits
+        this.field.value = ""
+        this.hint = hint
+        this.pointer = mouseY()
+        this.visible = true
+        this.search("")
+    }
+    fn close() { this.visible = false; this.closed.emit(true) }
+    private fn shown() -> Int { return int(min(this.found.length, floor((this.height * 0.6) / this.row()))) }
+    private fn row() -> Float { return match this.look.touch { true => 40.0, false => 28.0 } }
+    private fn frame() -> Box {
+        let wide = min(620, this.width - 24)
+        return Box(floor(this.x + (this.width - wide) / 2), this.y + 5, floor(wide), 46 + max(1, this.shown()) * this.row())
+    }
+    override fn arrange() {
+        let box = this.frame()
+        this.field.place(box.x + 32, box.y + 5, box.w - 44, 28)
+    }
+    private fn use(index: Int) {
+        if index >= this.found.length { return }
+        let run = this.found[index].run
+        this.close()
+        run()
+    }
+    override fn update() {
+        if pressed("escape") { this.close(); return }
+        if ui.typed("down") { this.current += 1 }
+        if ui.typed("up") { this.current -= 1 }
+        this.current = int(clamp(this.current, 0, max(0, this.shown() - 1)))
+        let box = this.frame()
+        for i in 0..this.shown() {
+            if !Box(box.x, box.y + 42 + i * this.row(), box.w, this.row()).contains(mouseX(), mouseY()) { continue }
+            if mouseY() != this.pointer { this.current = i }
+            if pressed("mouse1") { this.use(i); return }
+        }
+        this.pointer = mouseY()
+        if pressed("mouse1") && !box.contains(mouseX(), mouseY()) { this.close(); return }
+        if pressed("enter") { this.use(this.current) }
+    }
+    override fn draw() {
+        let c = this.look.colors
+        let box = this.frame()
+        for i in 1..9 { gfx.roundedRect(box.x - i, box.y - i + 5, box.w + i * 2, box.h + i * 2, 8 + i, gfx.Color(0, 0.025)) }
+        gfx.roundedRect(box.x, box.y, box.w, box.h, 7, gfx.Color(c.raised))
+        gfx.outline(box.x, box.y, box.w, box.h, 1, gfx.Color(c.strong), 7)
+        look.icon("search", box.x + 13, box.y + 12, 14, c.muted)
+        if this.field.value == "" { this.look.write(this.hint, box.x + 39, box.y, 38, c.faint) }
+        look.fill(box.x + 1, box.y + 38, box.w - 2, 1, c.line)
+        if this.found.length == 0 { this.look.write("Nothing found", box.x + 14, box.y + 42, this.row(), c.muted) }
+        for i in 0..this.shown() {
+            let hit = this.found[i]
+            let y = box.y + 42 + i * this.row()
+            if i == this.current { gfx.roundedRect(box.x + 5, y, box.w - 10, this.row(), 4, gfx.Color(c.press)) }
+            var x = box.x + 14
+            if hit.keys == "" && hit.detail != "" || strings.contains(hit.name, ".") {
+                let kind = picture(hit.name, c)
+                look.icon(kind.icon, x, floor(y + (this.row() - 14) / 2), 14, kind.color)
+                x += 22
+            }
+            this.look.write(hit.name, x, y, this.row(), c.text)
+            this.look.note(hit.detail, x + this.look.width(hit.name) + 10, y, this.row(), c.faint)
+            this.look.note(hit.keys, box.x + box.w - 14 - this.look.noteWidth(hit.keys), y, this.row(), c.muted)
+        }
+    }
+}
