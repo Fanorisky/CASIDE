@@ -81,6 +81,10 @@ class Sheet {
     var path: String
     var document: code.Document
     var stored: Int = 0
+    // When the file changed last as far as this window knows.
+    var modified: Int = 0
+    // The version that the language service has.
+    var told: Int = -1
     fn dirty() -> Bool { return this.document.version != this.stored }
 }
 struct Picture { var icon: String; var color: Int }
@@ -186,6 +190,10 @@ class FileTree extends Part {
     // Reads the content of a folder when it opens for the first time.
     var reader: fn(Entry) = fn(entry: Entry) {}
     var picked: events.Signal<Entry> = events.Signal<Entry>()
+    // A menu was asked for a row, or for the free room below them.
+    var asked: events.Signal<[Entry]> = events.Signal<[Entry]>()
+    private var clock: Float = 0
+    private var followed: String = ""
     private var rows: [Entry] = []
     private var current: Int = 0
     private var scroll: Float = 0
@@ -214,6 +222,20 @@ class FileTree extends Part {
         this.chosen = entry.path
         this.picked.emit(entry)
     }
+    private fn ask(y: Float) {
+        let index = int(floor((y - this.y + this.scroll) / this.look.row()))
+        if index >= 0 && index < this.rows.length { this.current = index; this.asked.emit([this.rows[index]]) } else { this.asked.emit([]) }
+    }
+    // Scrolls to the chosen file.
+    fn follow(file: String) { this.followed = file }
+    private fn reach(file: String) {
+        for i in 0..this.rows.length {
+            if this.rows[i].path != file { continue }
+            this.current = i
+            let top = i * this.look.row()
+            this.scroll = clamp(this.scroll, min(top, top + this.look.row() * 2 - this.height), top)
+        }
+    }
     private fn limit() -> Float { return max(0, this.rows.length * this.look.row() + 8 - this.height) }
     override fn holdsPointer() -> Bool { return true }
     override fn pointerClick(x: Float, y: Float) {
@@ -223,9 +245,13 @@ class FileTree extends Part {
     override fn keepsFocus() -> Bool { return true }
     override fn update() {
         let row = this.look.row()
+        if this.followed != "" { this.reach(this.followed); this.followed = "" }
         if this.hovered { this.scroll -= mouseWheelY() * row * 3 }
+        if this.hovered && pressed("mouse2") { this.ask(mouseY()) }
         if this.look.touch {
-            if this.hovered && pressed("mouse1") { this.held = mouseY(); this.moved = false }
+            if this.hovered && pressed("mouse1") { this.held = mouseY(); this.moved = false; this.clock = 0 }
+            this.clock += delta()
+            if this.held >= 0 && !this.moved && this.clock > 0.5 { this.ask(this.held); this.held = -1 }
             if this.held >= 0 && down("mouse1") {
                 if abs(mouseY() - this.held) > 6 { this.moved = true }
                 if this.moved { this.scroll -= mouseY() - this.held; this.held = mouseY() }
@@ -334,62 +360,113 @@ class PageTabs extends Part {
     }
 }
 
-class Note {
-    var error: Bool
-    var text: String
-    var path: String
-    var line: Int
-    var column: Int
-}
-// Mistakes, one in each row.
-class NoteList extends Part {
-    var notes: [Note] = []
-    var picked: events.Signal<Note> = events.Signal<Note>()
+// Rows of the same height that scroll. Only those on the screen are drawn.
+class Rows extends Part {
+    protected var scroll: Float = 0
+    private var held: Float = -1
+    private var moved: Bool = false
     constructor(style: look.Look) { super(style); this.focusable = true }
-    override fn pointerClick(x: Float, y: Float) {
-        let index = int(floor((y - this.y - 4) / this.look.row()))
-        if index >= 0 && index < this.notes.length { this.picked.emit(this.notes[index]) }
+    protected fn count() -> Int { return 0 }
+    protected fn tall() -> Float { return this.look.row() }
+    protected fn paint(index: Int, box: Box) {}
+    protected fn use(index: Int) {}
+    protected fn limit() -> Float { return max(0, this.count() * this.tall() + 8 - this.height) }
+    override fn holdsPointer() -> Bool { return true }
+    override fn update() {
+        if this.hovered { this.scroll -= mouseWheelY() * this.tall() * 3 }
+        if this.hovered && pressed("mouse1") { this.held = mouseY(); this.moved = false }
+        if this.held >= 0 && down("mouse1") {
+            if this.look.touch && abs(mouseY() - this.held) > 6 { this.moved = true }
+            if this.moved { this.scroll -= mouseY() - this.held; this.held = mouseY() }
+        } else if this.held >= 0 {
+            let index = int(floor((this.held - this.y - 4 + this.scroll) / this.tall()))
+            this.held = -1
+            if !this.moved && index >= 0 && index < this.count() { this.use(index) }
+        }
+        this.scroll = clamp(this.scroll, 0, this.limit())
     }
     override fn draw() {
         let c = this.look.colors
-        let row = this.look.row()
-        if this.notes.length == 0 {
-            look.icon("check", this.x + 14, this.y + 12, 16, c.good)
-            this.look.write("No problems in this project", this.x + 38, this.y + 8, row, c.muted)
-        }
         gfx.push()
         gfx.clip(this.x, this.y, this.width, this.height)
-        for i in 0..this.notes.length {
-            let note = this.notes[i]
-            let y = this.y + 4 + i * row
-            if this.over(Box(this.x, y, this.width, row)) { look.fill(this.x, y, this.width, row, c.hover) }
-            look.icon(match note.error { true => "error", false => "warning" }, this.x + 14, floor(y + (row - 14) / 2), 14,
-                      match note.error { true => c.error, false => c.warning })
-            let place = "${note.path}:${note.line}:${note.column}"
-            let wide = this.look.noteWidth(place)
-            let shown = this.look.cut(note.text, this.width - 38 - wide - 32)
-            this.look.write(shown, this.x + 38, y, row, c.text)
-            this.look.note(place, this.x + 38 + this.look.width(shown) + 14, y, row, c.faint)
+        let from = int(max(0, floor((this.scroll - 4) / this.tall())))
+        for i in from..int(min(this.count(), from + ceil(this.height / this.tall()) + 1)) {
+            this.paint(i, Box(this.x, floor(this.y + 4 + i * this.tall() - this.scroll), this.width, this.tall()))
         }
         gfx.pop()
+        if this.limit() > 0 {
+            let whole = this.height + this.limit()
+            let length = max(16, this.height * this.height / whole)
+            gfx.roundedRect(this.x + this.width - 7, this.y + this.scroll / this.limit() * (this.height - length), 4, length, 2, gfx.Color(c.strong))
+        }
+    }
+}
+
+const ERROR = 0
+const WARNING = 1
+const FOUND = 2
+class Note {
+    var kind: Int
+    var text: String
+    var path: String
+    var line: Int
+    var from: Int
+    var to: Int
+}
+// Mistakes or matches, one in each row.
+class NoteList extends Rows {
+    var notes: [Note] = []
+    var root: String = ""
+    // What to say without notes.
+    var empty: String = ""
+    var picked: events.Signal<Note> = events.Signal<Note>()
+    constructor(style: look.Look, empty: String) { super(style); this.empty = empty }
+    protected override fn count() -> Int { return this.notes.length }
+    protected override fn use(index: Int) { this.picked.emit(this.notes[index]) }
+    protected override fn paint(index: Int, box: Box) {
+        let c = this.look.colors
+        let note = this.notes[index]
+        if this.over(box) { look.fill(box.x, box.y, box.w, box.h, c.hover) }
+        look.icon(match note.kind { 0 => "error", 1 => "warning", _ => "search" }, box.x + 14, floor(box.y + (box.h - 14) / 2), 14,
+                  match note.kind { 0 => c.error, 1 => c.warning, _ => c.faint })
+        var file = note.path
+        if strings.startsWith(file, this.root + "/") { file = substring(file, this.root.length + 1, file.length - this.root.length - 1) }
+        let place = "${file}:${note.line + 1}"
+        let wide = this.look.noteWidth(place)
+        let shown = this.look.cut(note.text, box.w - 38 - wide - 32)
+        this.look.write(shown, box.x + 38, box.y, box.h, c.text)
+        this.look.note(place, box.x + 38 + this.look.width(shown) + 14, box.y, box.h, c.faint)
+    }
+    override fn draw() {
+        if this.notes.length == 0 { this.look.write(this.empty, this.x + 14, this.y + 6, this.look.row(), this.look.colors.muted) }
+        super.draw()
     }
 }
 
 struct Line { var text: String; var color: Int }
-// What a running program writes.
-class Output extends Part {
+private const KEPT = 5000
+// What a running program writes. It follows the end until someone scrolls up.
+class Output extends Rows {
     var lines: [Line] = []
+    var picked: events.Signal<String> = events.Signal<String>()
+    private var follows: Bool = true
     constructor(style: look.Look) { super(style) }
-    override fn draw() {
-        gfx.push()
-        gfx.clip(this.x, this.y, this.width, this.height)
-        let font = this.look.mono[0]
-        let row = 19
-        let first = int(max(0, this.lines.length - floor((this.height - 8) / row)))
-        for i in first..this.lines.length {
-            font.draw(this.lines[i].text, this.x + 14, floor(this.y + 8 + (i - first) * row), gfx.Color(this.lines[i].color))
-        }
-        gfx.pop()
+    protected override fn count() -> Int { return this.lines.length }
+    protected override fn tall() -> Float { return 19 }
+    fn write(text: String, color: Int) {
+        if this.lines.length >= KEPT { for i in 0..500 { this.lines.remove(0) } }
+        this.lines.push(Line(strings.replace(text, "\t", "    "), color))
+    }
+    fn wipe() { this.lines.clear(); this.scroll = 0; this.follows = true }
+    fn text() -> String { var parts: [String] = []; for line in this.lines { parts.push(line.text) } return strings.join(parts, "\n") }
+    protected override fn use(index: Int) { this.picked.emit(this.lines[index].text) }
+    override fn update() {
+        if this.follows { this.scroll = this.limit() }
+        super.update()
+        this.follows = this.scroll >= this.limit() - 1
+    }
+    protected override fn paint(index: Int, box: Box) {
+        this.look.mono[0].draw(this.lines[index].text, box.x + 14, box.y + 2, gfx.Color(this.lines[index].color))
     }
 }
 
@@ -464,6 +541,8 @@ class Hit {
     var detail: String
     var keys: String = ""
     var run: fn()
+    // "file" shows the kind of the file.
+    var icon: String = ""
 }
 // A list of files or commands that gets shorter while typing.
 class Palette extends Part {
@@ -474,8 +553,12 @@ class Palette extends Part {
     private var pointer: Float = -1
     private var hint: String = ""
     private var current: Int = 0
+    private var top: Int = 0
+    private var grabbed: Float = -1
+    private var slid: Bool = false
     constructor(style: look.Look) {
         super(style)
+        this.field.maxBytes = 4096
         this.visible = false
         this.modal = true
         this.field.skin = [FlatSkin()]
@@ -494,6 +577,7 @@ class Palette extends Part {
     }
     fn search(value: String) {
         this.current = 0
+        this.top = 0
         this.found.clear()
         let wanted = strings.lower(value)
         for level in 0..3 {
@@ -505,6 +589,7 @@ class Palette extends Part {
         this.field.value = ""
         this.hint = hint
         this.pointer = mouseY()
+        this.grabbed = -1
         this.visible = true
         this.search("")
     }
@@ -529,40 +614,411 @@ class Palette extends Part {
         if pressed("escape") { this.close(); return }
         if ui.typed("down") { this.current += 1 }
         if ui.typed("up") { this.current -= 1 }
-        this.current = int(clamp(this.current, 0, max(0, this.shown() - 1)))
+        let before = this.top
+        this.current = int(clamp(this.current, 0, max(0, this.found.length - 1)))
+        if ui.typed("down") || ui.typed("up") { this.top = int(clamp(this.top, this.current - this.shown() + 1, this.current)) }
         let box = this.frame()
-        for i in 0..this.shown() {
-            if !Box(box.x, box.y + 42 + i * this.row(), box.w, this.row()).contains(mouseX(), mouseY()) { continue }
-            if mouseY() != this.pointer { this.current = i }
-            if pressed("mouse1") { this.use(i); return }
+        this.top -= mouseWheelY() * 3
+        if pressed("mouse1") { this.grabbed = mouseY(); this.slid = false }
+        if this.look.touch && this.grabbed >= 0 && down("mouse1") && abs(mouseY() - this.grabbed) >= this.row() / 2 {
+            this.slid = true
+            this.top -= int(match mouseY() > this.grabbed { true => 1, false => -1 })
+            this.grabbed = mouseY()
         }
+        this.top = int(clamp(this.top, 0, max(0, this.found.length - this.shown())))
+        let over = this.top + int(floor((mouseY() - box.y - 42) / this.row()))
+        let within = box.contains(mouseX(), mouseY()) && mouseY() >= box.y + 42 && over < this.found.length
+        if within && (mouseY() != this.pointer || this.top != before && mouseWheelY() != 0) { this.current = over }
         this.pointer = mouseY()
-        if pressed("mouse1") && !box.contains(mouseX(), mouseY()) { this.close(); return }
+        if this.grabbed >= 0 && !down("mouse1") {
+            this.grabbed = -1
+            if !box.contains(mouseX(), mouseY()) { this.close(); return }
+            if within && !this.slid { this.use(over); return }
+        }
         if pressed("enter") { this.use(this.current) }
     }
     override fn draw() {
         let c = this.look.colors
         let box = this.frame()
-        for i in 1..9 { gfx.roundedRect(box.x - i, box.y - i + 5, box.w + i * 2, box.h + i * 2, 8 + i, gfx.Color(0, 0.025)) }
-        gfx.roundedRect(box.x, box.y, box.w, box.h, 7, gfx.Color(c.raised))
-        gfx.outline(box.x, box.y, box.w, box.h, 1, gfx.Color(c.strong), 7)
+        above(box, c)
         look.icon("search", box.x + 13, box.y + 12, 14, c.muted)
         if this.field.value == "" { this.look.write(this.hint, box.x + 39, box.y, 38, c.faint) }
         look.fill(box.x + 1, box.y + 38, box.w - 2, 1, c.line)
         if this.found.length == 0 { this.look.write("Nothing found", box.x + 14, box.y + 42, this.row(), c.muted) }
         for i in 0..this.shown() {
-            let hit = this.found[i]
+            let hit = this.found[this.top + i]
             let y = box.y + 42 + i * this.row()
-            if i == this.current { gfx.roundedRect(box.x + 5, y, box.w - 10, this.row(), 4, gfx.Color(c.press)) }
+            if this.top + i == this.current { gfx.roundedRect(box.x + 5, y, box.w - 10, this.row(), 4, gfx.Color(c.press)) }
             var x = box.x + 14
-            if hit.keys == "" && hit.detail != "" || strings.contains(hit.name, ".") {
-                let kind = picture(hit.name, c)
+            if hit.icon != "" {
+                let kind = match hit.icon { "file" => picture(hit.name, c), _ => Picture(hit.icon, c.muted) }
                 look.icon(kind.icon, x, floor(y + (this.row() - 14) / 2), 14, kind.color)
                 x += 22
             }
             this.look.write(hit.name, x, y, this.row(), c.text)
-            this.look.note(hit.detail, x + this.look.width(hit.name) + 10, y, this.row(), c.faint)
+            let free = box.x + box.w - x - this.look.width(hit.name) - this.look.noteWidth(hit.keys) - 40
+            if free > 20 { this.look.note(this.look.cut(hit.detail, free), x + this.look.width(hit.name) + 10, y, this.row(), c.faint) }
             this.look.note(hit.keys, box.x + box.w - 14 - this.look.noteWidth(hit.keys), y, this.row(), c.muted)
         }
+    }
+}
+
+// Commands beside the pointer.
+class Menu extends Part {
+    var items: [Hit] = []
+    private var left: Float = 0
+    private var top: Float = 0
+    private var waiting: Bool = false
+    constructor(style: look.Look) { super(style); this.visible = false; this.modal = true }
+    private fn row() -> Float { return match this.look.touch { true => 40.0, false => 28.0 } }
+    private fn frame() -> Box {
+        var wide = 150.0
+        for item in this.items { wide = max(wide, this.look.width(item.name) + this.look.noteWidth(item.keys) + 62) }
+        let tall = this.items.length * this.row() + 8
+        return Box(clamp(this.left, this.x + 4, max(this.x + 4, this.x + this.width - wide - 4)), clamp(this.top, this.y + 4, max(this.y + 4, this.y + this.height - tall - 4)), wide, tall)
+    }
+    fn open(x: Float, y: Float, items: [Hit]) {
+        this.items = items
+        this.left = x
+        this.top = y
+        this.visible = true
+        this.waiting = down("mouse1") || down("mouse2")
+    }
+    override fn update() {
+        if pressed("escape") { this.visible = false; return }
+        // The press that opened it does not choose.
+        if this.waiting { if !down("mouse1") && !down("mouse2") { this.waiting = false } return }
+        if !pressed("mouse1") && !pressed("mouse2") { return }
+        this.visible = false
+        let box = this.frame()
+        let index = int(floor((mouseY() - box.y - 4) / this.row()))
+        if box.contains(mouseX(), mouseY()) && index >= 0 && index < this.items.length { let run = this.items[index].run; run() }
+    }
+    override fn draw() {
+        let c = this.look.colors
+        let box = this.frame()
+        above(box, c)
+        for i in 0..this.items.length {
+            let area = Box(box.x + 4, box.y + 4 + i * this.row(), box.w - 8, this.row())
+            if area.contains(mouseX(), mouseY()) { gfx.roundedRect(area.x, area.y, area.w, area.h, 4, gfx.Color(c.press)) }
+            let item = this.items[i]
+            this.look.write(item.name, area.x + 10, area.y, area.h, c.text)
+            this.look.note(item.keys, area.x + area.w - 10 - this.look.noteWidth(item.keys), area.y, area.h, c.faint)
+        }
+    }
+}
+// The ground of something that lies above the window.
+private fn above(box: Box, c: look.Palette) {
+    for i in 1..9 { gfx.roundedRect(box.x - i, box.y - i + 5, box.w + i * 2, box.h + i * 2, 8 + i, gfx.Color(0, 0.025)) }
+    gfx.roundedRect(box.x, box.y, box.w, box.h, 7, gfx.Color(c.raised))
+    gfx.outline(box.x, box.y, box.w, box.h, 1, gfx.Color(c.strong), 7)
+}
+
+class Choice {
+    var name: String
+    var run: fn(String)
+}
+// A question with its answers. The first answer is the one for the Enter key.
+class Ask extends Part {
+    var field: ui.TextInput = ui.TextInput(0, 0, 0, 0)
+    var closed: events.Signal<Bool> = events.Signal<Bool>()
+    private var title: String = ""
+    private var text: String = ""
+    private var choices: [Choice] = []
+    private var danger: Bool = false
+    constructor(style: look.Look) {
+        super(style)
+        this.visible = false
+        this.modal = true
+        this.focusable = true
+        this.field.maxBytes = 1024
+        this.field.skin = [FlatSkin()]
+        this.add(this.field)
+    }
+    fn open(title: String, text: String, choices: [Choice], danger: Bool = false) {
+        this.title = title
+        this.text = text
+        this.choices = choices
+        this.danger = danger
+        this.field.visible = false
+        this.visible = true
+    }
+    fn askText(title: String, text: String, value: String, choices: [Choice]) {
+        this.open(title, text, choices)
+        this.field.visible = true
+        this.field.value = value
+        // The ending of a file stays while the name is typed.
+        this.field.select(0, match strings.lastIndexOf(value, ".") { Some(at) => at, None => value.length })
+    }
+    private fn high() -> Float { return match this.look.touch { true => 40.0, false => 30.0 } }
+    private fn frame() -> Box {
+        let wide = min(440, this.width - 24)
+        var tall = 34 + this.high() + 30
+        if this.text != "" { tall += 24 }
+        if this.field.visible { tall += 44 }
+        return Box(floor(this.x + (this.width - wide) / 2), floor(this.y + min(120, this.height * 0.12)), floor(wide), tall)
+    }
+    private fn boxOf(index: Int) -> Box {
+        let box = this.frame()
+        var right = box.x + box.w - 14
+        for i in 0..index { right -= this.look.width(this.choices[i].name) + 36 }
+        let wide = this.look.width(this.choices[index].name) + 28
+        return Box(right - wide, box.y + box.h - this.high() - 14, wide, this.high())
+    }
+    override fn arrange() {
+        let box = this.frame()
+        this.field.place(box.x + 18, box.y + box.h - this.high() - 60, box.w - 36, 28)
+    }
+    private fn use(index: Int) {
+        let run = this.choices[index].run
+        this.visible = false
+        this.closed.emit(true)
+        run(this.field.value)
+    }
+    override fn update() {
+        if pressed("escape") { this.visible = false; this.closed.emit(true); return }
+        if pressed("enter") { this.use(0); return }
+        if !pressed("mouse1") { return }
+        for i in 0..this.choices.length { if this.boxOf(i).contains(mouseX(), mouseY()) { this.use(i); return } }
+    }
+    override fn draw() {
+        let c = this.look.colors
+        gfx.rectangle(this.x, this.y, this.width, this.height, gfx.Color(0, 0.35))
+        let box = this.frame()
+        above(box, c)
+        this.look.write(this.look.cut(this.title, box.w - 36), box.x + 18, box.y + 14, 20, c.text)
+        if this.text != "" { this.look.note(this.look.cut(this.text, box.w - 36), box.x + 18, box.y + 38, 20, c.muted) }
+        if this.field.visible {
+            gfx.roundedRect(this.field.x - 4, this.field.y, this.field.width + 8, this.field.height, 4, gfx.Color(c.page))
+            gfx.outline(this.field.x - 4, this.field.y, this.field.width + 8, this.field.height, 1, gfx.Color(c.accent), 4)
+        }
+        for i in 0..this.choices.length {
+            let area = this.boxOf(i)
+            let over = area.contains(mouseX(), mouseY())
+            var ground = match over { true => c.press, false => c.hover }
+            var ink = c.text
+            if i == 0 { ground = match this.danger { true => c.error, false => c.accent }; ink = c.frame; if over { ground = c.text } }
+            gfx.roundedRect(area.x, area.y, area.w, area.h, 5, gfx.Color(ground))
+            this.look.write(this.choices[i].name, area.x + 14, area.y, area.h, ink)
+        }
+    }
+}
+
+// Finds and replaces a text in the open file.
+class FindBar extends Part {
+    var words: ui.TextInput = ui.TextInput(0, 0, 0, 0)
+    var other: ui.TextInput = ui.TextInput(0, 0, 0, 0)
+    var closed: events.Signal<Bool> = events.Signal<Bool>()
+    var moved: events.Signal<Bool> = events.Signal<Bool>()
+    var document: code.Document
+    var matches: [code.Place] = []
+    private var exact: Bool = false
+    private var seen: String = ""
+    private var version: Int = -1
+    private var tools: [Tool] = []
+    constructor(style: look.Look, document: code.Document) {
+        super(style)
+        this.document = document
+        this.visible = false
+        for field in [this.words, this.other] { field.maxBytes = 4096; field.skin = [FlatSkin()]; this.add(field) }
+        for name in ["case", "up", "down", "close"] { let tool = Tool(style, name); this.tools.push(tool); this.add(tool) }
+        let one = Tool(style, "check", "Replace")
+        let all = Tool(style, "check", "All")
+        this.tools.push(one)
+        this.tools.push(all)
+        this.add(one)
+        this.add(all)
+        this.tools[0].clicked.connect(fn(on: Bool) { this.exact = !this.exact; this.tools[0].lit = this.exact; this.version = -1 })
+        this.tools[1].clicked.connect(fn(on: Bool) { this.go(-1) })
+        this.tools[2].clicked.connect(fn(on: Bool) { this.go(1) })
+        this.tools[3].clicked.connect(fn(on: Bool) { this.close() })
+        one.clicked.connect(fn(on: Bool) { this.replace() })
+        all.clicked.connect(fn(on: Bool) { _ = this.document.replaceAll(this.words.value, this.other.value, this.exact); this.moved.emit(true) })
+    }
+    fn tall() -> Float { return match this.look.touch { true => 84.0, false => 68.0 } }
+    fn close() { this.visible = false; this.closed.emit(true) }
+    fn open(document: code.Document) {
+        this.document = document
+        let chosen = document.selection()
+        if chosen != "" && !strings.contains(chosen, "\n") { this.words.value = chosen }
+        this.words.selectAll()
+        this.version = -1
+        this.visible = true
+    }
+    private fn collect() {
+        let state = this.words.value
+        if this.version == this.document.version && this.seen == state { return }
+        this.version = this.document.version
+        this.seen = state
+        this.matches = []
+        var at = code.Place()
+        while this.matches.length < 5000 {
+            let found = this.document.find(state, at, this.exact)
+            if found.length == 0 { break }
+            this.matches.push(found[0])
+            at = code.Place(found[0].line, found[0].column + state.length)
+        }
+    }
+    // The match that is selected, or -1.
+    private fn current() -> Int {
+        for i in 0..this.matches.length { if this.matches[i] == this.document.first() && this.document.selection().length == this.words.value.length { return i } }
+        return -1
+    }
+    fn go(direction: Int) {
+        this.collect()
+        if this.matches.length == 0 { return }
+        var index = -1
+        if direction > 0 {
+            for i in 0..this.matches.length { if index < 0 && !this.matches[i].isBefore(this.document.last()) { index = i } }
+            if index < 0 { index = 0 }
+        } else {
+            for i in 0..this.matches.length { if this.matches[i].isBefore(this.document.first()) { index = i } }
+            if index < 0 { index = this.matches.length - 1 }
+        }
+        let place = this.matches[index]
+        this.document.select(place, code.Place(place.line, place.column + this.words.value.length))
+        this.moved.emit(true)
+    }
+    private fn replace() {
+        this.collect()
+        if this.current() >= 0 { this.document.pause(); _ = this.document.insert(this.other.value) }
+        this.go(1)
+    }
+    override fn arrange() {
+        let size = match this.look.touch { true => 38.0, false => 28.0 }
+        let field = this.width - size * 4 - 80
+        this.words.place(this.x + 10, this.y + 4 + (size - 26) / 2, field, 26)
+        this.other.place(this.x + 10, this.y + size + 8 + (size - 26) / 2, field, 26)
+        for i in 0..4 { this.tools[i].place(this.x + this.width - (4 - i) * size - 4, this.y + 4, size, size) }
+        let all = this.tools[5].wide(size)
+        this.tools[5].place(this.x + this.width - all - 4, this.y + size + 8, all, size)
+        let one = this.tools[4].wide(size)
+        this.tools[4].place(this.tools[5].x - one, this.y + size + 8, one, size)
+    }
+    override fn update() {
+        this.collect()
+        if pressed("escape") { input.claim("escape"); this.close(); return }
+        if !pressed("enter") { return }
+        if this.words.focused { this.go(match down("shift") || down("left shift") || down("right shift") { true => -1, false => 1 }) }
+        if this.other.focused { this.replace() }
+    }
+    override fn draw() {
+        let c = this.look.colors
+        above(Box(this.x, this.y, this.width, this.height), c)
+        for field in [this.words, this.other] {
+            gfx.roundedRect(field.x - 3, field.y, field.width + 6, field.height, 4, gfx.Color(c.page))
+            if field.focused { gfx.outline(field.x - 3, field.y, field.width + 6, field.height, 1, gfx.Color(c.accent), 4) }
+        }
+        if this.words.value == "" { this.look.write("Find", this.words.x + 7, this.words.y, 26, c.faint) }
+        if this.other.value == "" { this.look.write("Replace with", this.other.x + 7, this.other.y, 26, c.faint) }
+        var state = ""
+        if this.words.value != "" { state = match this.matches.length { 0 => "None", _ => "${this.current() + 1}/${this.matches.length}" } }
+        this.look.note(state, this.words.x + this.words.width + 8, this.words.y, 26, match state { "None" => c.error, _ => c.muted })
+    }
+}
+
+private const OPENERS = "([{"
+private const CLOSERS = ")]}"
+// The editor with what the language service knows.
+class CodePage extends code.CodeArea {
+    var look: look.Look
+    // Someone wants to know more about a place, or to go where its name comes from.
+    var asked: events.Signal<code.Place> = events.Signal<code.Place>()
+    var jumped: events.Signal<code.Place> = events.Signal<code.Place>()
+    // The explanation beside the pointer.
+    var tip: String = ""
+    var found: [code.Place] = []
+    var foundLength: Int = 0
+    private var still: Float = 0
+    private var lastX: Float = 0
+    private var lastY: Float = 0
+    private var pair: [code.Place] = []
+    private var pairVersion: Int = -1
+    private var pairCaret: code.Place = code.Place(-1, 0)
+    constructor(style: look.Look) { super(code.Document()); this.look = style }
+    override fn update() {
+        super.update()
+        let control = down("left ctrl") || down("right ctrl") || down("ctrl")
+        if this.hovered && control && pressed("mouse1") {
+            let place = this.placeAt(mouseX(), mouseY())
+            this.document.select(place, place)
+            this.jumped.emit(place)
+        }
+        if mouseX() != this.lastX || mouseY() != this.lastY || !this.hovered || down("mouse1") || mouseWheelY() != 0 {
+            this.lastX = mouseX()
+            this.lastY = mouseY()
+            this.still = 0
+            this.tip = ""
+        } else if this.still < 0.4 && !this.look.touch {
+            this.still += delta()
+            if this.still >= 0.4 && mouseX() > this.x + this.gutter() {
+                let place = this.placeAt(mouseX(), mouseY())
+                let box = this.boxAt(place)
+                if abs(box.x - mouseX()) < 12 && mouseY() < box.y + box.h { this.explain(place) }
+            }
+        }
+    }
+    private fn explain(place: code.Place) {
+        for mark in this.marks { if mark.line == place.line && place.column >= mark.from && place.column <= mark.to { this.tip = mark.message; return } }
+        this.asked.emit(place)
+    }
+    // The other bracket for the one beside the cursor, with it.
+    private fn brackets() -> [code.Place] {
+        let caret = this.document.caret
+        if this.pairVersion == this.document.version && caret == this.pairCaret { return this.pair }
+        this.pairVersion = this.document.version
+        this.pairCaret = caret
+        this.pair = []
+        for column in [caret.column, caret.column - 1] {
+            let line = this.document.line(caret.line)
+            if column < 0 || column >= line.length { continue }
+            let letter = substring(line, column, 1)
+            let opens = strings.indexOf(OPENERS, letter) ?? -1
+            let closes = strings.indexOf(CLOSERS, letter) ?? -1
+            if opens < 0 && closes < 0 { continue }
+            let step = match opens >= 0 { true => 1, false => -1 }
+            let other = match opens >= 0 { true => substring(CLOSERS, opens, 1), false => substring(OPENERS, closes, 1) }
+            var depth = 0
+            var row = caret.line
+            var at = column
+            var letters = strings.chars(line)
+            for turn in 0..400 {
+                while at >= 0 && at < letters.length {
+                    if letters[at] == letter { depth += 1 }
+                    if letters[at] == other { depth -= 1 }
+                    if depth == 0 { this.pair = [code.Place(caret.line, column), code.Place(row, at)]; return this.pair }
+                    at += step
+                }
+                row += step
+                if row < 0 || row >= this.document.lineCount() { break }
+                letters = strings.chars(this.document.line(row))
+                at = match step > 0 { true => 0, false => letters.length - 1 }
+            }
+        }
+        return this.pair
+    }
+    private fn frame(place: code.Place, length: Int, color: Int) {
+        let box = this.boxAt(place)
+        if box.y < this.y - box.h || box.y > this.y + this.height { return }
+        let end = this.boxAt(code.Place(place.line, place.column + length))
+        gfx.outline(box.x, box.y + 2, end.x - box.x, box.h - 4, 1, gfx.Color(color), 2)
+    }
+    override fn draw() {
+        super.draw()
+        if this.suggesting() { return }
+        let c = this.look.colors
+        gfx.push()
+        gfx.clip(this.x + this.gutter(), this.y, this.width - this.gutter(), this.height)
+        if this.focused { for place in this.brackets() { this.frame(place, 1, c.strong) } }
+        for place in this.found { this.frame(place, this.foundLength, c.warning) }
+        gfx.pop()
+        if this.tip == "" { return }
+        let lines = strings.split(this.tip, "\n")
+        var wide = 0.0
+        for line in lines { wide = max(wide, this.look.mono[0].width(this.look.cut(line, 700))) }
+        let box = Box(clamp(this.lastX, this.x + 4, max(this.x + 4, this.x + this.width - wide - 28)), this.lastY - lines.length * 20 - 18, wide + 20, lines.length * 20 + 10)
+        if box.y < this.y { box.y = this.lastY + 18 }
+        above(box, c)
+        for i in 0..lines.length { this.look.mono[0].draw(this.look.cut(lines[i], 700), box.x + 10, floor(box.y + 9 + i * 20), gfx.Color(c.text)) }
     }
 }

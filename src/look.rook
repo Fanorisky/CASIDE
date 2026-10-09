@@ -80,6 +80,11 @@ fn icon(name: String, x: Float, y: Float, size: Float, color: Int) {
     else if name == "dot" { p.ellipse(8, 8, 3.4, 3.4).fill(ink) }
     else if name == "right" { p.moveTo(6.3, 4.3).lineTo(10, 8).lineTo(6.3, 11.7).stroke(weight, ink) }
     else if name == "down" { p.moveTo(4.3, 6.3).lineTo(8, 10).lineTo(11.7, 6.3).stroke(weight, ink) }
+    else if name == "up" { p.moveTo(4.3, 9.7).lineTo(8, 6).lineTo(11.7, 9.7).stroke(weight, ink) }
+    else if name == "case" {
+        p.moveTo(1.6, 12).lineTo(4.8, 4).lineTo(8, 12).moveTo(2.8, 9.2).lineTo(6.8, 9.2).stroke(weight, ink)
+        gfx.Path().ellipse(11.4, 9.8, 2.2, 2.2).moveTo(13.7, 7.4).lineTo(13.7, 12.2).stroke(weight, ink)
+    }
     else if name == "close" { p.moveTo(4.5, 4.5).lineTo(11.5, 11.5).moveTo(11.5, 4.5).lineTo(4.5, 11.5).stroke(weight, ink) }
     else if name == "plus" { p.moveTo(8, 3.5).lineTo(8, 12.5).moveTo(3.5, 8).lineTo(12.5, 8).stroke(weight, ink) }
     else if name == "menu" { p.moveTo(2.5, 4.5).lineTo(13.5, 4.5).moveTo(2.5, 8).lineTo(13.5, 8).moveTo(2.5, 11.5).lineTo(13.5, 11.5).stroke(weight, ink) }

@@ -1,0 +1,369 @@
+namespace service
+// Talks to `rook lsp`, which knows the code, and to programs that run.
+import bytes
+import collections
+import core
+import game.events as events
+import json
+import process
+import strings
+
+class Problem {
+    var error: Bool
+    var text: String
+    var line: Int
+    var from: Int
+    var to: Int
+}
+class Item {
+    var label: String
+    var text: String
+    var detail: String
+}
+class Spot { var file: String; var line: Int; var column: Int }
+class Name { var name: String; var owner: String; var line: Int; var column: Int }
+
+private fn at(value: json.Value, key: String) -> json.Value {
+    return match value { Object(fields) => fields.get(key) ?? json.Value.Null, _ => json.Value.Null }
+}
+private fn textAt(value: json.Value, key: String) -> String { return match at(value, key) { Text(text) => text, _ => "" } }
+private fn intAt(value: json.Value, key: String) -> Int { return match json.asInt(at(value, key)) { Ok(number) => number, Err(_) => 0 } }
+private fn listOf(value: json.Value) -> [json.Value] { return match value { Array(items) => items, _ => [] } }
+private fn object(pairs: [(String, json.Value)]) -> json.Value {
+    let fields = collections.Map<String, json.Value>()
+    for pair in pairs { fields.set(pair.0, pair.1) }
+    return json.Value.Object(fields)
+}
+private fn words(value: String) -> json.Value { return json.Value.Text(value) }
+
+// The service counts UTF-16 units, where some characters are two.
+private fn plain(line: String) -> Bool { return match bytes.encodeUtf8(line) { Ok(data) => data.length == line.length, Err(_) => true } }
+fn units(line: String, column: Int) -> Int {
+    if plain(line) { return column }
+    var result = 0
+    for point in strings.codePoints(substring(line, 0, column)) { result += match point > 0xffff { true => 2, false => 1 } }
+    return result
+}
+fn columns(line: String, units: Int) -> Int {
+    if plain(line) { return units }
+    var left = units
+    var column = 0
+    for point in strings.codePoints(line) {
+        if left <= 0 { break }
+        left -= match point > 0xffff { true => 2, false => 1 }
+        column += 1
+    }
+    return column
+}
+
+private const SAFE = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/._-"
+private const HEX = "0123456789ABCDEF"
+fn uriOf(file: String) -> String {
+    var result = "file://"
+    if !strings.startsWith(file, "/") { result += "/" }
+    for letter in strings.chars(strings.replace(file, "\\", "/")) {
+        if strings.contains(SAFE, letter) { result += letter; continue }
+        match bytes.encodeUtf8(letter) {
+            Ok(data) => { for i in 0..data.length { let value = bytes.get(data, i); result += "%" + substring(HEX, value / 16, 1) + substring(HEX, value % 16, 1) } }
+            Err(_) => {}
+        }
+    }
+    return result
+}
+fn fileOf(uri: String) -> String {
+    let raw: [Int] = []
+    var i = 7
+    while i < uri.length {
+        let letter = substring(uri, i, 1)
+        if letter == "%" && i + 2 < uri.length {
+            let high = strings.indexOf(HEX, strings.upper(substring(uri, i + 1, 1))) ?? 0
+            let low = strings.indexOf(HEX, strings.upper(substring(uri, i + 2, 1))) ?? 0
+            raw.push(high * 16 + low)
+            i += 3
+            continue
+        }
+        for point in strings.codePoints(letter) { raw.push(point % 128) }
+        i += 1
+    }
+    let file = match bytes.fromArray(raw) { Ok(data) => match bytes.decodeUtf8(data) { Ok(text) => text, Err(_) => "" }, Err(_) => "" }
+    // A drive of Windows.
+    if file.length > 2 && substring(file, 2, 1) == ":" { return substring(file, 1, file.length - 1) }
+    return file
+}
+
+class Service {
+    // "off", "starting", "ready" or "missing".
+    var state: String = "off"
+    var problem: String = ""
+    var version: String = ""
+    // The problems of a file changed. The lines of the file belong to `text`.
+    var found: events.Signal<(String, [Problem])> = events.Signal<(String, [Problem])>()
+    private var program: [process.Process] = []
+    private var tool: String = ""
+    private var root: String = ""
+    private var buffer: Bytes = __rook_bytes_from_raw_string("")
+    private var size: Int = -1
+    private var next: Int = 1
+    private var waiting: collections.Map<Int, fn(json.Value)> = collections.Map<Int, fn(json.Value)>()
+    private var texts: collections.Map<String, [String]> = collections.Map<String, [String]>()
+    private var contents: collections.Map<String, String> = collections.Map<String, String>()
+    private var failures: Int = 0
+
+    fn start(tool: String, root: String) {
+        this.stop()
+        this.tool = tool
+        this.root = root
+        match process.start(tool, ["lsp"], root) {
+            Ok(program) => { this.program = [program]; this.state = "starting" }
+            Err(message) => { this.state = "missing"; this.problem = message; return }
+        }
+        this.ask("initialize", object([("rootUri", words(uriOf(root))), ("capabilities", object([]))]), fn(reply: json.Value) {
+            this.state = "ready"
+            this.version = textAt(at(reply, "serverInfo"), "version")
+            this.tell("initialized", object([]))
+            for file in this.contents.keys() { this.introduce(file) }
+        })
+    }
+    fn stop() {
+        for program in this.program { program.stop() }
+        this.program.clear()
+        this.waiting.clear()
+        this.size = -1
+        this.buffer = __rook_bytes_from_raw_string("")
+        this.state = "off"
+    }
+    fn forget() { this.texts.clear(); this.contents.clear(); this.failures = 0 }
+    // Whether an answer is on its way.
+    fn busy() -> Bool { return this.waiting.size() > 0 }
+
+    private fn send(message: json.Value) {
+        let text = match json.stringify(message) { Ok(value) => value, Err(_) => "" }
+        match bytes.encodeUtf8(text) {
+            Ok(data) => { for program in this.program { _ = program.writeText("Content-Length: ${data.length}\r\n\r\n"); _ = program.write(data) } }
+            Err(_) => {}
+        }
+    }
+    private fn tell(method: String, params: json.Value) {
+        this.send(object([("jsonrpc", words("2.0")), ("method", words(method)), ("params", params)]))
+    }
+    private fn ask(method: String, params: json.Value, then: fn(json.Value)) {
+        let id = this.next
+        this.next += 1
+        this.waiting.set(id, then)
+        this.send(object([("jsonrpc", words("2.0")), ("id", json.fromInt(id)), ("method", words(method)), ("params", params)]))
+    }
+    private fn introduce(file: String) {
+        this.tell("textDocument/didOpen", object([("textDocument", object([("uri", words(uriOf(file))), ("languageId", words("rook")),
+            ("version", json.fromInt(1)), ("text", words(this.contents.get(file) ?? ""))]))]))
+    }
+    // Gives the text of a file, for the first time or after a change.
+    fn update(file: String, text: String) {
+        let known = this.contents.contains(file)
+        this.contents.set(file, text)
+        this.texts.set(file, strings.split(strings.replace(text, "\r\n", "\n"), "\n"))
+        if this.state != "ready" { return }
+        if !known { this.introduce(file); return }
+        this.tell("textDocument/didChange", object([("textDocument", object([("uri", words(uriOf(file))), ("version", json.fromInt(2))])),
+            ("contentChanges", json.Value.Array([object([("text", words(text))])]))]))
+    }
+    fn close(file: String) {
+        if !this.contents.contains(file) { return }
+        _ = this.contents.remove(file)
+        _ = this.texts.remove(file)
+        if this.state == "ready" { this.tell("textDocument/didClose", object([("textDocument", object([("uri", words(uriOf(file)))]))])) }
+    }
+    private fn lineOf(file: String, line: Int) -> String {
+        match this.texts.get(file) { Some(lines) => { if line < lines.length { return lines[line] } }, None => {} }
+        return ""
+    }
+    private fn place(file: String, line: Int, column: Int) -> json.Value {
+        return object([("textDocument", object([("uri", words(uriOf(file)))])),
+                       ("position", object([("line", json.fromInt(line)), ("character", json.fromInt(units(this.lineOf(file, line), column)))]))])
+    }
+    fn complete(file: String, line: Int, column: Int, then: fn([Item])) {
+        if this.state != "ready" { return }
+        this.ask("textDocument/completion", this.place(file, line, column), fn(reply: json.Value) {
+            let items: [Item] = []
+            // Behind the name of an import or enum only its own names have a text to insert.
+            var owned = false
+            for entry in listOf(reply) { if textAt(entry, "insertText") != "" { owned = true; break } }
+            for entry in listOf(reply) {
+                if owned && textAt(entry, "insertText") == "" { continue }
+                let label = textAt(entry, "label")
+                let insert = textAt(entry, "insertText")
+                items.push(Item(label, match insert { "" => label, _ => insert }, textAt(entry, "detail")))
+            }
+            then(items)
+        })
+    }
+    fn explain(file: String, line: Int, column: Int, then: fn(String)) {
+        if this.state != "ready" { return }
+        this.ask("textDocument/hover", this.place(file, line, column), fn(reply: json.Value) { then(textAt(at(reply, "contents"), "value")) })
+    }
+    fn define(file: String, line: Int, column: Int, then: fn([Spot])) {
+        if this.state != "ready" { return }
+        this.ask("textDocument/definition", this.place(file, line, column), fn(reply: json.Value) {
+            let uri = textAt(reply, "uri")
+            if uri == "" { then([]); return }
+            let start = at(at(reply, "range"), "start")
+            then([Spot(fileOf(uri), intAt(start, "line"), intAt(start, "character"))])
+        })
+    }
+    fn names(file: String, then: fn([Name])) {
+        if this.state != "ready" { return }
+        this.ask("textDocument/documentSymbol", object([("textDocument", object([("uri", words(uriOf(file)))]))]), fn(reply: json.Value) {
+            let items: [Name] = []
+            for entry in listOf(reply) {
+                let start = at(at(at(entry, "location"), "range"), "start")
+                items.push(Name(textAt(entry, "name"), textAt(entry, "containerName"), intAt(start, "line"), intAt(start, "character")))
+            }
+            then(items)
+        })
+    }
+    // Gives the formatted text, or nothing if it is fine already.
+    fn format(file: String, then: fn([String])) {
+        if this.state != "ready" { return }
+        this.ask("textDocument/formatting", object([("textDocument", object([("uri", words(uriOf(file)))])), ("options", object([]))]), fn(reply: json.Value) {
+            let edits = listOf(reply)
+            if edits.length == 0 { then([]) } else { then([textAt(edits[0], "newText")]) }
+        })
+    }
+
+    // Reads what arrived. Call it in every frame.
+    fn poll() {
+        if this.program.length == 0 { return }
+        let program = this.program[0]
+        let data = program.read()
+        _ = program.readErrors()
+        if data.length > 0 { this.buffer = bytes.concat(this.buffer, data) }
+        while this.takeMessage() {}
+        if !program.running() && this.program.length > 0 {
+            this.failures += 1
+            this.stop()
+            if this.failures < 4 { this.start(this.tool, this.root) }
+            else { this.state = "missing"; this.problem = "the language service stopped" }
+        }
+    }
+    private fn takeMessage() -> Bool {
+        if this.size < 0 {
+            let head = int(min(200, this.buffer.length))
+            for i in 0..head - 3 {
+                if bytes.get(this.buffer, i) != 13 || bytes.get(this.buffer, i + 2) != 13 { continue }
+                let header = match bytes.decodeUtf8(bytes.slice(this.buffer, 0, i)) { Ok(text) => text, Err(_) => "" }
+                let parts = strings.split(header, ":")
+                this.size = strings.parseInt(strings.trim(parts[parts.length - 1])) ?? 0
+                this.buffer = bytes.slice(this.buffer, i + 4, this.buffer.length - i - 4)
+                break
+            }
+        }
+        if this.size < 0 || this.buffer.length < this.size { return false }
+        let body = match bytes.decodeUtf8(bytes.slice(this.buffer, 0, this.size)) { Ok(text) => text, Err(_) => "" }
+        this.buffer = bytes.slice(this.buffer, this.size, this.buffer.length - this.size)
+        this.size = -1
+        match json.parse(body) { Ok(message) => this.receive(message), Err(_) => {} }
+        return true
+    }
+    private fn receive(message: json.Value) {
+        if textAt(message, "method") == "textDocument/publishDiagnostics" {
+            let params = at(message, "params")
+            let file = fileOf(textAt(params, "uri"))
+            let problems: [Problem] = []
+            for entry in listOf(at(params, "diagnostics")) {
+                let start = at(at(entry, "range"), "start")
+                let line = intAt(start, "line")
+                let content = this.lineOf(file, line)
+                let from = columns(content, intAt(start, "character"))
+                problems.push(Problem(intAt(entry, "severity") != 2, textAt(entry, "message"), line, from,
+                                      columns(content, intAt(at(at(entry, "range"), "end"), "character"))))
+            }
+            this.found.emit((file, problems))
+            return
+        }
+        let id = intAt(message, "id")
+        match this.waiting.get(id) {
+            Some(then) => { _ = this.waiting.remove(id); then(at(message, "result")) }
+            None => {}
+        }
+    }
+}
+
+// A program whose output appears line by line.
+class Runner {
+    var lines: events.Signal<(String, Bool)> = events.Signal<(String, Bool)>()
+    var ended: events.Signal<Int> = events.Signal<Int>()
+    private var program: [process.Process] = []
+    private var left: Bytes = __rook_bytes_from_raw_string("")
+    private var leftErrors: Bytes = __rook_bytes_from_raw_string("")
+    fn running() -> Bool { return this.program.length > 0 }
+    fn start(tool: String, args: [String], folder: String) -> core.Result<Bool, String> {
+        this.stop()
+        match process.start(tool, args, folder) {
+            Ok(program) => { this.program = [program]; return Ok(true) }
+            Err(message) => { return Err(message) }
+        }
+    }
+    fn stop() {
+        for program in this.program { program.stop() }
+        this.program.clear()
+        this.left = __rook_bytes_from_raw_string("")
+        this.leftErrors = __rook_bytes_from_raw_string("")
+    }
+    // Sends the finished lines and returns the rest.
+    private fn split(data: Bytes, all: Bool, wrong: Bool) -> Bytes {
+        var end = data.length
+        if !all { while end > 0 && bytes.get(data, end - 1) != 10 { end -= 1 } }
+        if end == 0 { return data }
+        let text = match bytes.decodeUtf8(bytes.slice(data, 0, end)) { Ok(value) => value, Err(_) => "(output that is not text)\n" }
+        for line in strings.lines(text) { this.lines.emit((clean(line), wrong)) }
+        return bytes.slice(data, end, data.length - end)
+    }
+    fn poll() {
+        if this.program.length == 0 { return }
+        let program = this.program[0]
+        let over = !program.running()
+        let data = program.read()
+        let wrong = program.readErrors()
+        if wrong.length > 0 || over { this.leftErrors = this.split(bytes.concat(this.leftErrors, wrong), over, true) }
+        if data.length > 0 || over { this.left = this.split(bytes.concat(this.left, data), over, false) }
+        if over { this.stop(); this.ended.emit(program.exitCode) }
+    }
+}
+// Leaves out the color codes of terminals.
+private fn clean(line: String) -> String {
+    let escape = match strings.fromCodePoints([27]) { Ok(value) => value, Err(_) => "" }
+    if !strings.contains(line, escape) { return line }
+    let parts = strings.split(line, escape)
+    var result = parts[0]
+    for i in 1..parts.length {
+        let end = strings.indexOf(parts[i], "m") ?? -1
+        result += substring(parts[i], end + 1, parts[i].length - end - 1)
+    }
+    return result
+}
+
+// Where a message such as "src/main.rook:12:5: error: ..." points to.
+fn spotOf(line: String) -> [Spot] {
+    let parts = strings.split(line, ":")
+    for i in 1..parts.length - 1 {
+        let row = strings.parseInt(parts[i]) ?? 0
+        let digits = parts[i + 1].length - strings.trimStart(parts[i + 1]).length
+        var end = digits
+        while end < parts[i + 1].length && strings.contains("0123456789", substring(parts[i + 1], end, 1)) { end += 1 }
+        let column = match digits { 0 => strings.parseInt(substring(parts[i + 1], 0, end)) ?? 0, _ => 0 }
+        if row <= 0 || column <= 0 { continue }
+        var file = ""
+        for j in 0..i { file += match j { 0 => parts[j], _ => ":" + parts[j] } }
+        for piece in ["at ", "("] { match strings.lastIndexOf(file, piece) { Some(place) => { file = substring(file, place + piece.length, file.length - place - piece.length) }, None => {} } }
+        return [Spot(strings.trim(file), row - 1, column - 1)]
+    }
+    return []
+}
+
+test "places and names of files" {
+    assert(units("a😀b", 2) == 3 && columns("a😀b", 3) == 2 && units("abc", 2) == 2, "wide characters")
+    assert(uriOf("/tmp/a b/é.rook") == "file:///tmp/a%20b/%C3%A9.rook" && fileOf("file:///tmp/a%20b/%C3%A9.rook") == "/tmp/a b/é.rook", "uri")
+    assert(fileOf("file:///C:/game/a.rook") == "C:/game/a.rook" && uriOf("C:/game/a.rook") == "file:///C%3A/game/a.rook", "drive")
+    let spot = spotOf("/tmp/src/main.rook:12:5: error: no")[0]
+    assert(spot.file == "/tmp/src/main.rook" && spot.line == 11 && spot.column == 4, "error")
+    assert(spotOf("  at main (/tmp/a.rook:3:7)")[0].file == "/tmp/a.rook" && spotOf("at 12:30 it was fine").length == 0, "trace")
+}

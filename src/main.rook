@@ -1,31 +1,69 @@
 import core
+import collections
+import crypto
+import bytes
+import encoding
+import disk
 import env
 import fs
 import game
 import game.display as display
 import game.graphics as gfx
+import game.input as input
+import game.save as save
+import game.system as system
 import game.text as fonts
 import game.ui as ui
 import game.ui.code as code
 import look
 import parts
 import path
+import process
+import service
 import strings
+import time
 
 class Shell extends App {
     private var root: ui.Root = ui.Root()
     private var look: look.Look = look.Look()
-    private var area: code.CodeArea = code.CodeArea(code.Document())
+    private var area: parts.CodePage
     private var project: String = ""
     private var sheets: [parts.Sheet] = []
     private var current: Int = 0
     private var sideWidth: Float = 248
     private var panelHeight: Float = 196
     private var sideShown: Bool = true
-    private var panelShown: Bool = true
+    private var panelShown: Bool = false
     private var drawer: Bool = false
     // The panel of a phone, which covers half of the page.
     private var sheet: Bool = false
+    private var zoom: Float = 1
+    private var bright: Bool = false
+    private var recent: [String] = []
+
+    private var service: service.Service = service.Service()
+    private var runner: service.Runner = service.Runner()
+    private var problems: collections.Map<String, [service.Problem]> = collections.Map<String, [service.Problem]>()
+    private var scanner: disk.Scanner = disk.Scanner("")
+    private var files: [String] = []
+    private var search: disk.Search = disk.Search("", [])
+    private var preferences: [save.SaveData] = []
+
+    // What the last completion knew, and for which word.
+    private var known: [service.Item] = []
+    private var knownPlace: code.Place = code.Place(-1, 0)
+    private var asks: Int = 0
+    // Seconds since the last change of the text, since the last look at the files and since anything happened.
+    private var quiet: Float = 0
+    private var checked: Float = 0
+    private var idle: Float = 0
+    private var lastX: Float = 0
+    private var lastY: Float = 0
+    private var stale: Bool = false
+    private var kept: String = ""
+    private var message: String = ""
+    private var messageTime: Float = 0
+    private var messageBad: Bool = false
 
     private var tree: parts.FileTree
     private var tabs: parts.FileTabs
@@ -34,9 +72,14 @@ class Shell extends App {
     private var pages: parts.PageTabs
     private var notes: parts.NoteList
     private var output: parts.Output
+    private var results: parts.NoteList
+    private var wanted: ui.TextInput = ui.TextInput(0, 0, 0, 0)
     private var sideEdge: parts.Edge
     private var panelEdge: parts.Edge
     private var palette: parts.Palette
+    private var options: parts.Menu
+    private var ask: parts.Ask
+    private var bar: parts.FindBar
     private var menu: parts.Tool
     private var play: parts.Tool
     private var stop: parts.Tool
@@ -49,47 +92,165 @@ class Shell extends App {
         super()
         this.look = style
         this.project = project
+        this.area = parts.CodePage(style)
         this.tree = parts.FileTree(style)
         this.tabs = parts.FileTabs(style)
         this.trail = parts.Trail(style)
         this.finder = parts.Finder(style, "Search files and commands")
         this.pages = parts.PageTabs(style, ["Problems", "Output", "Search"])
-        this.notes = parts.NoteList(style)
+        this.notes = parts.NoteList(style, "")
         this.output = parts.Output(style)
+        this.results = parts.NoteList(style, "")
         this.sideEdge = parts.Edge(style, true)
         this.panelEdge = parts.Edge(style, false)
         this.palette = parts.Palette(style)
+        this.options = parts.Menu(style)
+        this.ask = parts.Ask(style)
+        this.bar = parts.FindBar(style, this.area.document)
         this.menu = parts.Tool(style, "left panel")
-        this.play = parts.Tool(style, "play", "Run", style.colors.good)
+        this.play = parts.Tool(style, "play", "Run", 0)
         this.stop = parts.Tool(style, "stop")
         this.more = parts.Tool(style, "more")
         this.panelTool = parts.Tool(style, "bottom panel")
         this.add = parts.Tool(style, "plus")
         this.shut = parts.Tool(style, "close")
     }
+    private fn tool() -> String { return match setting("CASIDE_ROOK") { "" => "rook", _ => setting("CASIDE_ROOK") } }
+    private fn say(text: String, bad: Bool = false) { this.message = strings.replace(text, "\n", " "); this.messageBad = bad; this.messageTime = 5 }
+    private fn focusPage() { if this.area.visible && !this.palette.visible && !this.ask.visible { this.root.focus.focus(this.area) } }
 
+    // Files and folders
     private fn read(folder: String) -> [parts.Entry] {
         let folders: [parts.Entry] = []
         let files: [parts.Entry] = []
-        let names = match fs.list(folder) { Ok(value) => value, Err(message) => [] }
-        for name in names {
-            if strings.startsWith(name, ".") || name == "build" { continue }
+        for name in match fs.list(folder) { Ok(value) => value, Err(_) => [] } {
+            if name == ".git" || strings.endsWith(name, ".caside-new") { continue }
             let full = path.join(folder, name)
-            let isFolder = match fs.info(full) { Ok(info) => match info.kind { Directory => true, _ => false }, Err(message) => false }
-            if isFolder { folders.push(parts.Entry(name, full, true)) } else { files.push(parts.Entry(name, full, false)) }
+            if disk.isFolder(full) { folders.push(parts.Entry(name, full, true)) } else { files.push(parts.Entry(name, full, false)) }
         }
         for file in files { folders.push(file) }
         return folders
     }
-    private fn open(file: String) {
-        for i in 0..this.sheets.length { if this.sheets[i].path == file { this.show(i); return } }
+    // Reads the open folders again and keeps what is open.
+    private fn reread(folder: String, before: [parts.Entry]) -> [parts.Entry] {
+        let after = this.read(folder)
+        for entry in after {
+            for old in before {
+                if old.path != entry.path || !entry.folder || !old.read { continue }
+                entry.read = true
+                entry.open = old.open
+                entry.children = this.reread(entry.path, old.children)
+            }
+        }
+        return after
+    }
+    private fn refreshTree() {
+        if this.project == "" { return }
+        this.tree.entries = this.reread(this.project, this.tree.entries)
+        this.tree.refresh()
+        this.scanner = disk.Scanner(this.project)
+    }
+    private fn chooseFolder(folder: String) {
+        let hits = [parts.Hit("Open this folder", folder, "", fn() { this.openProject(folder) }, "check")]
+        let above = path.parent(folder)
+        if above != "" && above != folder { hits.push(parts.Hit("..", above, "", fn() { this.chooseFolder(above) }, "folder")) }
+        for entry in this.read(folder) {
+            if entry.folder && !strings.startsWith(entry.name, ".") { hits.push(parts.Hit(entry.name, "", "", fn() { this.chooseFolder(entry.path) }, "folder")) }
+        }
+        this.palette.open("Open a folder: ${path.name(folder)}", hits)
+        this.root.focus.focus(this.palette.field)
+    }
+    private fn home() -> String {
+        if this.project != "" { return path.parent(this.project) }
+        if system.mobile() { return this.shelf() }
+        for name in ["HOME", "USERPROFILE"] { if setting(name) != "" { return setting(name) } }
+        return match env.currentDir() { Ok(value) => value, Err(_) => "/" }
+    }
+    // Where the projects of a phone are.
+    private fn shelf() -> String {
+        let folder = path.join(save.directory("caside"), "projects")
+        _ = fs.createDirs(folder)
+        return folder
+    }
+    private fn openProject(folder: String) {
+        if !disk.isFolder(folder) { this.say("The folder ${folder} does not exist", true); return }
+        this.keep()
+        this.runner.stop()
+        this.project = folder
+        this.sheets = []
+        this.current = 0
+        this.problems.clear()
+        this.files = []
+        this.known = []
+        this.tree.entries = this.read(folder)
+        for entry in this.tree.entries { if entry.name == "src" { this.tree.toggle(entry) } }
+        this.tree.chosen = ""
+        this.tree.refresh()
+        this.notes.root = folder
+        this.results.root = folder
+        this.results.notes = []
+        this.output.wipe()
+        this.scanner = disk.Scanner(folder)
+        let others = collections.filter(this.recent, fn(item: String) -> Bool { return item != folder })
+        this.recent = [folder]
+        for item in others { if this.recent.length < 12 { this.recent.push(item) } }
+        this.service.stop()
+        this.service.forget()
+        if !system.mobile() { this.service.start(this.tool(), folder) }
+        this.restore()
+        this.collectNotes()
+        this.keepPreferences()
+    }
+    private fn newProject() {
+        let base = match system.mobile() { true => this.shelf(), false => this.home() }
+        this.ask.askText("New project", "in ${base}", "my-game", [parts.Choice("Create", fn(name: String) {
+            let folder = path.join(base, strings.trim(name))
+            if strings.trim(name) == "" || disk.exists(folder) { this.say("${folder} already exists", true); return }
+            if system.mobile() {
+                _ = fs.createDirs(path.join(folder, "src"))
+                _ = fs.writeText(path.join(folder, "rook.json"), "{\n  \"name\": \"${strings.trim(name)}\",\n  \"version\": \"0.1.0\",\n  \"entry\": \"src/main.rook\"\n}\n")
+                _ = fs.writeText(path.join(folder, "src/main.rook"), STARTER)
+                this.openProject(folder)
+                return
+            }
+            match process.runBlocking(this.tool(), ["new", folder, "--game"]) {
+                Ok(done) => {
+                    if done.exitCode == 0 { this.openProject(folder) }
+                    else { this.say(match bytes.decodeUtf8(done.stderr) { Ok(text) => text, Err(_) => "rook new failed" }, true) }
+                }
+                Err(text) => this.say(text, true)
+            }
+        }), parts.Choice("Cancel", fn(name: String) {})])
+        this.root.focus.focus(this.ask.field)
+    }
+
+    // Open files
+    private fn sheetOf(file: String) -> Int { for i in 0..this.sheets.length { if this.sheets[i].path == file { return i } } return -1 }
+    private fn load(file: String) -> Bool {
+        match fs.info(file) { Ok(info) => { if info.size > 8000000 { this.say("${path.name(file)} is too large to edit", true); return false } }, Err(_) => {} }
         match fs.readText(file) {
             Ok(content) => {
                 let document = code.Document(content, code.languageOf(file))
-                this.sheets.push(parts.Sheet(path.name(file), file, document, document.version))
-                this.show(this.sheets.length - 1)
+                this.sheets.push(parts.Sheet(path.name(file), file, document, document.version, disk.changed(file)))
+                return true
             }
-            Err(message) => {}
+            Err(message) => { this.say(message, true); return false }
+        }
+    }
+    private fn open(file: String) {
+        var index = this.sheetOf(file)
+        if index < 0 {
+            if !this.load(file) { return }
+            index = this.sheets.length - 1
+        }
+        this.show(index)
+        this.focusPage()
+    }
+    private fn openAt(file: String, line: Int, column: Int) {
+        this.open(file)
+        if this.sheets.length > 0 && this.sheets[this.current].path == file {
+            this.area.goTo(line, column)
+            if this.compact() { this.sheet = false }
         }
     }
     private fn show(index: Int) {
@@ -97,105 +258,550 @@ class Shell extends App {
         this.tabs.selected = index
         let sheet = this.sheets[index]
         this.area.document = sheet.document
+        this.area.showCursor()
+        this.area.suggest([])
+        this.known = []
         this.tree.chosen = sheet.path
-        var inside = sheet.path
-        if strings.startsWith(inside, this.project + "/") { inside = substring(inside, this.project.length + 1, inside.length - this.project.length - 1) }
-        this.trail.steps = strings.split(inside, "/")
-        this.area.marks = []
-        for note in this.notes.notes {
-            if strings.endsWith(sheet.path, note.path) {
-                this.area.marks.push(code.Mark(note.line - 1, note.column - 1, note.column + 2, note.text, match note.error { true => this.look.colors.error, false => this.look.colors.warning }))
+        this.tree.follow(sheet.path)
+        this.trail.steps = strings.split(disk.inside(sheet.path, this.project), "/")
+        if this.bar.visible { this.bar.document = sheet.document }
+        this.markPage()
+        this.stale = true
+        this.quiet = 1
+    }
+    private fn here() -> [parts.Sheet] { if this.current < this.sheets.length { return [this.sheets[this.current]] } return [] }
+    private fn close(index: Int) {
+        if index >= this.sheets.length { return }
+        let sheet = this.sheets[index]
+        if !sheet.dirty() { this.drop(sheet); return }
+        this.ask.open("Save the changes in ${sheet.name}?", "They are lost otherwise.", [
+            parts.Choice("Save", fn(text: String) { if this.store(sheet) { this.drop(sheet) } }),
+            parts.Choice("Cancel", fn(text: String) {}),
+            parts.Choice("Do not save", fn(text: String) { this.drop(sheet) })
+        ])
+        this.root.focus.focus(this.ask)
+    }
+    private fn drop(sheet: parts.Sheet) {
+        let index = this.sheetOf(sheet.path)
+        if index < 0 { return }
+        this.sheets.remove(index)
+        this.service.close(sheet.path)
+        _ = this.problems.remove(sheet.path)
+        this.collectNotes()
+        if this.sheets.length == 0 { this.tree.chosen = ""; this.bar.visible = false; return }
+        if index < this.current { this.current -= 1 }
+        this.show(int(min(this.current, this.sheets.length - 1)))
+        this.focusPage()
+    }
+    private fn store(sheet: parts.Sheet) -> Bool {
+        match disk.store(sheet.path, sheet.document.text()) {
+            Ok(modified) => {
+                sheet.modified = modified
+                sheet.stored = sheet.document.version
+                for other in this.sheets { if other.path != sheet.path { other.told = -1 } }
+                this.stale = true
+                return true
+            }
+            Err(message) => { this.say("Not saved: ${message}", true); return false }
+        }
+    }
+    private fn storeAll() {
+        var count = 0
+        for sheet in this.sheets { if sheet.dirty() { if !this.store(sheet) { return } count += 1 } }
+        if count > 0 { this.say(match count { 1 => "Saved 1 file", _ => "Saved ${count} files" }) }
+    }
+    // Looks for changes that other programs made.
+    private fn compare() {
+        for sheet in this.sheets {
+            let modified = disk.changed(sheet.path)
+            if modified == sheet.modified || modified < 0 { continue }
+            sheet.modified = modified
+            match fs.readText(sheet.path) {
+                Ok(content) => {
+                    if content == sheet.document.text() { sheet.stored = sheet.document.version; continue }
+                    if !sheet.dirty() { this.reload(sheet, content); continue }
+                    if this.ask.visible { sheet.modified = -2; continue }
+                    this.ask.open("${sheet.name} changed outside of CASIDE", "Your changes are not saved yet.", [
+                        parts.Choice("Keep mine", fn(text: String) {}),
+                        parts.Choice("Load the file", fn(text: String) { this.reload(sheet, content) })
+                    ])
+                    this.root.focus.focus(this.ask)
+                }
+                Err(_) => {}
             }
         }
     }
-    private fn close(index: Int) {
-        this.sheets.remove(index)
-        if this.sheets.length > 0 { this.show(int(min(this.current, this.sheets.length - 1))) }
+    private fn reload(sheet: parts.Sheet, content: String) {
+        let caret = sheet.document.caret
+        sheet.document.pause()
+        _ = sheet.document.replace(code.Place(), sheet.document.end(), content)
+        sheet.document.select(caret, caret)
+        sheet.stored = sheet.document.version
+        this.stale = true
     }
-    private fn gather(folder: String, inside: String, hits: [parts.Hit]) {
-        for entry in this.read(folder) {
-            if entry.folder { this.gather(entry.path, match inside { "" => entry.name, _ => inside + "/" + entry.name }, hits) }
-            else { hits.push(parts.Hit(entry.name, inside, "", fn() { this.open(entry.path) })) }
+
+    // Changes in the project
+    private fn make(folder: String, isFolder: Bool) {
+        this.ask.askText(match isFolder { true => "New folder", false => "New file" }, "in ${disk.inside(folder, path.parent(this.project))}",
+                         match isFolder { true => "", false => "name.rook" }, [parts.Choice("Create", fn(name: String) {
+            let file = path.join(folder, strings.trim(name))
+            if strings.trim(name) == "" || disk.exists(file) { this.say("${path.name(file)} already exists", true); return }
+            if isFolder { match fs.createDirs(file) { Ok(_) => {}, Err(message) => { this.say(message, true); return } } }
+            else {
+                _ = fs.createDirs(path.parent(file))
+                match fs.writeText(file, "") { Ok(_) => {}, Err(message) => { this.say(message, true); return } }
+            }
+            this.expand(path.parent(file))
+            this.refreshTree()
+            if !isFolder { this.open(file) }
+        }), parts.Choice("Cancel", fn(name: String) {})])
+        this.root.focus.focus(this.ask.field)
+    }
+    private fn expand(folder: String) { this.expandIn(this.tree.entries, folder) }
+    private fn expandIn(entries: [parts.Entry], folder: String) {
+        for entry in entries {
+            if !entry.folder || entry.path != folder && !strings.startsWith(folder, entry.path + "/") { continue }
+            if !entry.open { this.tree.toggle(entry) }
+            this.expandIn(entry.children, folder)
         }
     }
-    private fn findFile() {
+    private fn rename(entry: parts.Entry) {
+        this.ask.askText("Rename ${entry.name}", "", entry.name, [parts.Choice("Rename", fn(name: String) {
+            let file = path.join(path.parent(entry.path), strings.trim(name))
+            if strings.trim(name) == "" || file == entry.path { return }
+            if disk.exists(file) { this.say("${path.name(file)} already exists", true); return }
+            match fs.rename(entry.path, file) { Ok(_) => {}, Err(message) => { this.say(message, true); return } }
+            for sheet in this.sheets {
+                if sheet.path != entry.path && !strings.startsWith(sheet.path, entry.path + "/") { continue }
+                this.service.close(sheet.path)
+                _ = this.problems.remove(sheet.path)
+                sheet.path = file + substring(sheet.path, entry.path.length, sheet.path.length - entry.path.length)
+                sheet.name = path.name(sheet.path)
+                sheet.told = -1
+                sheet.document.language = code.languageOf(sheet.path)
+                sheet.document.repaint()
+            }
+            this.refreshTree()
+            if this.sheets.length > 0 { this.show(this.current) }
+        }), parts.Choice("Cancel", fn(name: String) {})])
+        this.root.focus.focus(this.ask.field)
+    }
+    private fn erase(entry: parts.Entry) {
+        this.ask.open("Delete ${entry.name}?", match entry.folder { true => "The folder and everything in it are gone for good.", false => "The file is gone for good." }, [
+            parts.Choice("Delete", fn(text: String) {
+                match disk.erase(entry.path) { Ok(_) => {}, Err(message) => this.say(message, true) }
+                for sheet in collections.copy(this.sheets) { if !disk.exists(sheet.path) { this.drop(sheet) } }
+                this.refreshTree()
+            }),
+            parts.Choice("Cancel", fn(text: String) {})
+        ], true)
+        this.root.focus.focus(this.ask)
+    }
+    private fn treeMenu(found: [parts.Entry]) {
+        var folder = this.project
+        for entry in found { folder = match entry.folder { true => entry.path, false => path.parent(entry.path) } }
+        let items = [parts.Hit("New file…", "", "", fn() { this.make(folder, false) }), parts.Hit("New folder…", "", "", fn() { this.make(folder, true) })]
+        for entry in found {
+            items.push(parts.Hit("Copy path", "", "", fn() { _ = system.setClipboard(entry.path) }))
+            items.push(parts.Hit("Rename…", "", "", fn() { this.rename(entry) }))
+            items.push(parts.Hit("Delete…", "", "", fn() { this.erase(entry) }))
+        }
+        this.options.open(mouseX(), mouseY(), items)
+    }
+
+    // The language service
+    private fn tell() {
+        this.stale = false
+        for sheet in this.sheets {
+            if !strings.endsWith(sheet.path, ".rook") || sheet.told == sheet.document.version { continue }
+            sheet.told = sheet.document.version
+            this.service.update(sheet.path, sheet.document.text())
+        }
+    }
+    private fn collectNotes() {
+        let list: [parts.Note] = []
+        for kind in [parts.ERROR, parts.WARNING] {
+            for pair in this.problems.items() {
+                for problem in pair.1 {
+                    if problem.error != (kind == parts.ERROR) { continue }
+                    list.push(parts.Note(kind, strings.replace(problem.text, "\n", " "), pair.0, problem.line, problem.from, problem.to))
+                }
+            }
+        }
+        this.notes.notes = list
+        this.pages.counts = [list.length, 0, this.results.notes.length]
+        this.markPage()
+    }
+    private fn markPage() {
+        this.area.marks = []
+        for sheet in this.here() {
+            for problem in this.problems.get(sheet.path) ?? [] {
+                this.area.marks.push(code.Mark(problem.line, problem.from, int(max(problem.to, problem.from + 1)), problem.text,
+                                               match problem.error { true => this.look.colors.error, false => this.look.colors.warning }))
+            }
+        }
+    }
+    private fn typed() {
+        this.quiet = 0
+        this.stale = true
+        for sheet in this.here() {
+            if !strings.endsWith(sheet.path, ".rook") || this.service.state != "ready" { return }
+            let document = sheet.document
+            let caret = document.caret
+            let start = document.wordStart()
+            let line = document.line(caret.line)
+            let dot = start.column > 0 && substring(line, start.column - 1, 1) == "."
+            if start == caret && !dot { this.known = []; return }
+            if start == this.knownPlace && this.known.length > 0 { this.offer(); return }
+            if this.knownPlace == start && this.asks > 0 { return }
+            this.complete()
+        }
+    }
+    private fn complete() {
+        for sheet in this.here() {
+            let document = sheet.document
+            let start = document.wordStart()
+            this.knownPlace = start
+            this.known = []
+            this.tell()
+            this.asks += 1
+            let number = this.asks
+            this.service.complete(sheet.path, start.line, start.column, fn(items: [service.Item]) {
+                if number != this.asks || this.area.document != document || !(document.wordStart() == start) { return }
+                this.known = items
+                this.offer()
+            })
+        }
+    }
+    // Shows the names that fit to the word before the cursor.
+    private fn offer() {
+        let document = this.area.document
+        let start = document.wordStart()
+        let word = strings.lower(document.textBetween(start, document.caret))
+        let first: [code.Suggestion] = []
+        let second: [code.Suggestion] = []
+        for item in this.known {
+            let name = strings.lower(item.text)
+            if name == word && item.text == document.textBetween(start, document.caret) { this.area.suggest([]); return }
+            let suggestion = code.Suggestion(item.text, shorten(item.detail))
+            if strings.startsWith(name, word) { if first.length < 60 { first.push(suggestion) } }
+            else if word.length > 1 && second.length < 20 && strings.contains(name, word) { second.push(suggestion) }
+        }
+        for item in second { first.push(item) }
+        this.area.suggest(first)
+    }
+    private fn jump(place: code.Place) {
+        for sheet in this.here() {
+            this.tell()
+            this.service.define(sheet.path, place.line, place.column, fn(spots: [service.Spot]) {
+                if spots.length == 0 { this.say("Nothing is known about this name") }
+                for spot in spots { this.openAt(spot.file, spot.line, spot.column) }
+            })
+        }
+    }
+    private fn format() {
+        for sheet in this.here() {
+            this.tell()
+            let document = sheet.document
+            this.service.format(sheet.path, fn(texts: [String]) {
+                for text in texts {
+                    let caret = document.caret
+                    document.pause()
+                    _ = document.replace(code.Place(), document.end(), text)
+                    document.select(caret, caret)
+                    this.stale = true
+                }
+            })
+        }
+    }
+
+    // Running
+    private fn start() {
+        if system.mobile() { this.say("Running needs the compiler, which phones do not have yet", true); return }
+        if this.project == "" { return }
+        this.storeAll()
+        this.output.wipe()
+        this.page(1)
+        this.output.write("$ rook run --watch", this.look.colors.faint)
+        match this.runner.start(this.tool(), ["run", "--watch"], this.project) {
+            Ok(_) => {}
+            Err(message) => this.output.write(message, this.look.colors.error)
+        }
+    }
+    private fn halt() {
+        if !this.runner.running() { return }
+        this.runner.stop()
+        this.output.write("Stopped", this.look.colors.faint)
+    }
+    private fn follow(line: String) {
+        for spot in service.spotOf(line) {
+            var file = spot.file
+            if !disk.exists(file) || !strings.startsWith(file, "/") && !strings.contains(file, ":") { file = path.join(this.project, file) }
+            if disk.exists(file) { this.openAt(file, spot.line, spot.column) }
+        }
+    }
+
+    // Lists
+    private fn fileHits() -> [parts.Hit] {
         let hits: [parts.Hit] = []
-        this.gather(this.project, "", hits)
-        this.palette.open("Search files by name", hits)
+        for file in this.files {
+            let inside = path.parent(disk.inside(file, this.project))
+            hits.push(parts.Hit(path.name(file), inside, "", fn() { this.open(file) }, "file"))
+        }
+        return hits
+    }
+    private fn findFile() {
+        this.palette.open("Search files by name", this.fileHits())
+        this.root.focus.focus(this.palette.field)
+        this.scanner = disk.Scanner(this.project)
+    }
+    private fn findName() {
+        for sheet in this.here() {
+            this.tell()
+            this.service.names(sheet.path, fn(names: [service.Name]) {
+                let hits: [parts.Hit] = []
+                for item in names { hits.push(parts.Hit(item.name, item.owner, "", fn() { this.openAt(sheet.path, item.line, item.column) }, "code")) }
+                this.palette.open("Go to a name in ${sheet.name}", hits)
+                this.root.focus.focus(this.palette.field)
+            })
+        }
+    }
+    private fn findRecent() {
+        let hits: [parts.Hit] = []
+        for folder in this.recent { hits.push(parts.Hit(path.name(folder), path.parent(folder), "", fn() { this.openProject(folder) }, "folder")) }
+        this.palette.open("Open a recent project", hits)
         this.root.focus.focus(this.palette.field)
     }
-    private fn findCommand() {
-        this.palette.open("Run a command", [
-            parts.Hit("Run the project", "", "F5", fn() { this.page(1) }),
-            parts.Hit("Show or hide the files", "", "Ctrl B", fn() { this.sideShown = !this.sideShown }),
+    private fn findLine() {
+        if this.sheets.length == 0 { return }
+        this.ask.askText("Go to line", "1 to ${this.area.document.lineCount()}", "", [parts.Choice("Go", fn(text: String) {
+            match strings.parseInt(strings.trim(text)) { Some(line) => { this.area.goTo(line - 1); this.focusPage() }, None => {} }
+        }), parts.Choice("Cancel", fn(text: String) {})])
+        this.root.focus.focus(this.ask.field)
+    }
+    private fn findText() {
+        if this.sheets.length == 0 { return }
+        this.bar.open(this.area.document)
+        this.root.focus.focus(this.bar.words)
+    }
+    private fn findEverywhere() {
+        let chosen = this.area.document.selection()
+        if chosen != "" && !strings.contains(chosen, "\n") && this.sheets.length > 0 { this.wanted.value = chosen; this.look3() }
+        this.page(2)
+        this.wanted.visible = true
+        this.root.focus.focus(this.wanted)
+        this.wanted.selectAll()
+    }
+    private fn look3() { this.search = disk.Search(this.wanted.value, this.files); this.results.notes = [] }
+    private fn commands() -> [parts.Hit] {
+        return [
+            parts.Hit("Run the project", "", "F5", fn() { this.start() }),
+            parts.Hit("Stop the program", "", "Shift F5", fn() { this.halt() }),
+            parts.Hit("Save", "", "Ctrl S", fn() { this.save() }),
+            parts.Hit("Save all", "", "Ctrl Shift S", fn() { this.storeAll() }),
+            parts.Hit("Close the file", "", "Ctrl W", fn() { this.close(this.current) }),
+            parts.Hit("New file…", "", "Ctrl N", fn() { this.make(this.project, false) }),
+            parts.Hit("New project…", "", "", fn() { this.newProject() }),
+            parts.Hit("Open folder…", "", "Ctrl O", fn() { this.chooseFolder(this.home()) }),
+            parts.Hit("Open a recent project…", "", "Ctrl R", fn() { this.findRecent() }),
+            parts.Hit("Find and replace", "", "Ctrl F", fn() { this.findText() }),
+            parts.Hit("Search the project", "", "Ctrl Shift F", fn() { this.findEverywhere() }),
+            parts.Hit("Go to line…", "", "Ctrl G", fn() { this.findLine() }),
+            parts.Hit("Go to a name…", "", "Ctrl Shift O", fn() { this.findName() }),
+            parts.Hit("Go to the definition", "", "F12", fn() { this.jump(this.area.document.caret) }),
+            parts.Hit("Format the file", "", "Ctrl Shift I", fn() { this.format() }),
+            parts.Hit("Show or hide the files", "", "Ctrl B", fn() { this.toggleSide() }),
             parts.Hit("Show or hide the panel", "", "Ctrl J", fn() { this.togglePanel() }),
             parts.Hit("Show problems", "", "Ctrl Shift M", fn() { this.page(0) }),
-            parts.Hit("Close the file", "", "Ctrl W", fn() { this.close(this.current) })
-        ])
+            parts.Hit("Copy the output", "", "", fn() { _ = system.setClipboard(this.output.text()) }),
+            parts.Hit("Change between dark and light", "", "", fn() { this.bright = !this.bright; this.dress(); this.keepPreferences() }),
+            parts.Hit("Larger", "", "Ctrl +", fn() { this.resizeAll(0.125) }),
+            parts.Hit("Smaller", "", "Ctrl -", fn() { this.resizeAll(-0.125) })
+        ]
+    }
+    private fn findCommand() {
+        this.palette.open("Run a command", this.commands())
         this.root.focus.focus(this.palette.field)
     }
-    private fn page(index: Int) { this.pages.selected = index; if this.compact() { this.sheet = true } else { this.panelShown = true } }
+    private fn save() { for sheet in this.here() { if this.store(sheet) { this.say("Saved ${sheet.name}") } } }
+    private fn page(index: Int) { this.pages.selected = index; if this.compact() { this.sheet = true; this.drawer = false } else { this.panelShown = true } }
     private fn togglePanel() { if this.compact() { this.sheet = !this.sheet; this.drawer = false } else { this.panelShown = !this.panelShown } }
+    private fn toggleSide() { if this.project == "" { this.findCommand() } else if this.compact() { this.drawer = !this.drawer } else { this.sideShown = !this.sideShown } }
+    private fn resizeAll(by: Float) {
+        this.zoom = clamp(this.zoom + by, 0.75, 2.5)
+        gfx.windowZoom(this.zoom)
+        this.keepPreferences()
+    }
 
+    // What stays for the next time
+    private fn keepPreferences() {
+        for data in this.preferences {
+            data.setString("recent", strings.join(this.recent, "\n"))
+            data.setBool("bright", this.bright)
+            data.setFloat("zoom", this.zoom)
+            data.setFloat("side", this.sideWidth)
+            data.setFloat("panel", this.panelHeight)
+            data.setBool("sideShown", this.sideShown)
+            data.setBool("panelShown", this.panelShown)
+            _ = data.save()
+        }
+    }
+    private fn session() -> save.SaveData {
+        let name = match bytes.encodeUtf8(this.project) { Ok(data) => encoding.hex(crypto.sha256(data)), Err(_) => "none" }
+        return save.SaveData("caside", "project_" + substring(name, 0, int(min(24, name.length))))
+    }
+    // Text that is not saved yet also stays, so closing the window never loses it.
+    private fn keep() {
+        if this.project == "" { return }
+        var state = "${this.current}"
+        for sheet in this.sheets { state += " ${sheet.path} ${sheet.document.version} ${sheet.stored} ${sheet.document.caret.line} ${sheet.document.caret.column}" }
+        if state == this.kept { return }
+        this.kept = state
+        let data = this.session()
+        data.setInt("count", this.sheets.length)
+        data.setInt("current", this.current)
+        for i in 0..this.sheets.length {
+            let sheet = this.sheets[i]
+            data.setString("path_${i}", sheet.path)
+            data.setInt("line_${i}", sheet.document.caret.line)
+            data.setInt("column_${i}", sheet.document.caret.column)
+            if sheet.dirty() { data.setString("text_${i}", sheet.document.text()) }
+        }
+        _ = data.save()
+        data.close()
+    }
+    private fn restore() {
+        let data = this.session()
+        _ = data.load()
+        let wanted = data.getInt("current", 0)
+        var current = 0
+        for i in 0..data.getInt("count", 0) {
+            let file = data.getString("path_${i}", "")
+            if this.sheetOf(file) >= 0 || !disk.exists(file) || !this.load(file) { continue }
+            let sheet = this.sheets[this.sheets.length - 1]
+            if data.has("text_${i}") && data.getString("text_${i}", "") != sheet.document.text() {
+                _ = sheet.document.replace(code.Place(), sheet.document.end(), data.getString("text_${i}", ""))
+            }
+            let place = code.Place(data.getInt("line_${i}", 0), data.getInt("column_${i}", 0))
+            sheet.document.select(place, place)
+            if i == wanted { current = this.sheets.length - 1 }
+        }
+        data.close()
+        if this.sheets.length == 0 {
+            let main = path.join(this.project, "src/main.rook")
+            if disk.exists(main) { this.open(main) }
+            return
+        }
+        this.show(current)
+        this.focusPage()
+    }
+
+    private fn dress() {
+        let style = this.look
+        style.colors = match this.bright { true => look.light(), false => look.dark() }
+        let c = style.colors
+        this.root.theme.focus = c.accent
+        this.area.colors = c.code
+        this.play.tint = c.good
+        this.root.theme.foreground = c.text
+        this.root.theme.accent = c.accent
+        this.root.theme.field = c.page
+        this.markPage()
+    }
     override fn init() {
-        gfx.scaleMode("expand")
+        gfx.scaleMode("window")
         gfx.sharp()
         gfx.antialias(4)
         display.keyboardPan(false)
+        this.preferences = [save.SaveData("caside", "preferences")]
+        for data in this.preferences {
+            _ = data.load()
+            for folder in strings.split(data.getString("recent", ""), "\n") { if folder != "" { this.recent.push(folder) } }
+            this.bright = data.getBool("bright", false)
+            this.zoom = data.getFloat("zoom", 1)
+            this.sideWidth = data.getFloat("side", 248)
+            this.panelHeight = data.getFloat("panel", 196)
+            this.sideShown = data.getBool("sideShown", true)
+            this.panelShown = data.getBool("panelShown", false)
+        }
+        if setting("CASIDE_THEME") != "" { this.bright = setting("CASIDE_THEME") == "light" }
+        gfx.windowZoom(this.zoom)
         let style = this.look
         style.plain = [fonts.load("inter.ttf", 13)]
         style.small = [fonts.load("inter.ttf", 12)]
         style.mono = [fonts.load("jetbrains-mono.ttf", 13)]
         this.root.theme.useFont(style.plain[0])
-        this.root.theme.focus = style.colors.accent
         this.area.typeface = style.mono
-        this.area.colors = style.colors.code
         this.area.spacing = 8
         this.area.skin = [parts.PageSkin(style)]
+        this.wanted.maxBytes = 1024
+        this.wanted.skin = [parts.FlatSkin()]
+        this.wire()
 
+        let controls: [ui.Control] = [this.area, this.trail, this.tabs, this.bar, this.panelEdge, this.pages, this.notes, this.output, this.results,
+                        this.wanted, this.shut, this.tree, this.add, this.sideEdge, this.menu, this.finder, this.play, this.stop, this.panelTool,
+                        this.more, this.palette, this.options, this.ask]
+        for control in controls { this.root.add(control) }
+        this.dress()
+        var folder = this.project
+        this.project = ""
+        if folder == "" && this.recent.length > 0 && disk.isFolder(this.recent[0]) { folder = this.recent[0] }
+        if folder != "" { this.openProject(folder) }
+    }
+    private fn wire() {
         this.tree.reader = fn(entry: parts.Entry) { entry.children = this.read(entry.path) }
         this.tree.badges = fn(file: String) -> Int {
             var count = 0
-            for note in this.notes.notes { if note.error && strings.endsWith(file, note.path) { count += 1 } }
+            for problem in this.problems.get(file) ?? [] { if problem.error { count += 1 } }
             return count
         }
         this.tree.picked.connect(fn(entry: parts.Entry) { this.open(entry.path); this.drawer = false })
-        this.tabs.picked.connect(fn(index: Int) { this.show(index) })
+        this.tree.asked.connect(fn(found: [parts.Entry]) { this.treeMenu(found) })
+        this.tabs.picked.connect(fn(index: Int) { this.show(index); this.focusPage() })
         this.tabs.closed.connect(fn(index: Int) { this.close(index) })
         this.pages.picked.connect(fn(index: Int) { this.page(index) })
+        this.notes.picked.connect(fn(note: parts.Note) { this.openAt(note.path, note.line, note.from) })
+        this.results.picked.connect(fn(note: parts.Note) { this.openAt(note.path, note.line, note.from) })
+        this.output.picked.connect(fn(line: String) { this.follow(line) })
         this.sideEdge.moved.connect(fn(by: Float) { this.sideWidth = clamp(this.sideWidth + by, 160, 480) })
-        this.panelEdge.moved.connect(fn(by: Float) { this.panelHeight = clamp(this.panelHeight - by, 80, canvasHeight() - 240) })
-        this.menu.clicked.connect(fn(on: Bool) {
-            if this.compact() { this.drawer = !this.drawer } else { this.sideShown = !this.sideShown }
-        })
+        this.panelEdge.moved.connect(fn(by: Float) { this.panelHeight = clamp(this.panelHeight - by, 80, max(80, canvasHeight() - 240)) })
+        this.menu.clicked.connect(fn(on: Bool) { this.toggleSide() })
         this.panelTool.clicked.connect(fn(on: Bool) { this.togglePanel() })
         this.finder.clicked.connect(fn(on: Bool) { this.findFile() })
-        this.palette.closed.connect(fn(on: Bool) { this.root.focus.focus(this.area) })
+        this.play.clicked.connect(fn(on: Bool) { this.start() })
+        this.stop.clicked.connect(fn(on: Bool) { this.halt() })
+        this.add.clicked.connect(fn(on: Bool) { this.treeMenu([]) })
+        this.more.clicked.connect(fn(on: Bool) { this.findCommand() })
+        this.palette.closed.connect(fn(on: Bool) { this.focusPage() })
+        this.ask.closed.connect(fn(on: Bool) { this.focusPage() })
+        this.bar.closed.connect(fn(on: Bool) { this.focusPage() })
+        this.bar.moved.connect(fn(on: Bool) { this.area.showCursor(); this.stale = true; this.quiet = 0 })
         this.shut.clicked.connect(fn(on: Bool) { this.togglePanel() })
-
-        let controls: [ui.Control] = [this.area, this.trail, this.tabs, this.panelEdge, this.pages, this.notes, this.output, this.shut,
-                        this.tree, this.add, this.sideEdge, this.menu, this.finder, this.play, this.stop, this.panelTool, this.more, this.palette]
-        for control in controls { this.root.add(control) }
-        this.sample()
+        this.wanted.changed.connect(fn(text: String) { this.look3() })
+        this.area.changed.connect(fn(document: code.Document) { this.typed() })
+        this.area.jumped.connect(fn(place: code.Place) { this.jump(place) })
+        this.area.asked.connect(fn(place: code.Place) {
+            for sheet in this.here() {
+                if !strings.endsWith(sheet.path, ".rook") { continue }
+                this.tell()
+                this.service.explain(sheet.path, place.line, place.column, fn(text: String) { if this.area.hovered { this.area.tip = text } })
+            }
+        })
+        this.service.found.connect(fn(news: (String, [service.Problem])) {
+            if this.sheetOf(news.0) < 0 { return }
+            this.problems.set(news.0, news.1)
+            this.collectNotes()
+        })
+        this.runner.lines.connect(fn(line: (String, Bool)) {
+            let c = this.look.colors
+            this.output.write(line.0, match strings.contains(line.0, "error:") { true => c.error, false => match line.1 { true => c.warning, false => c.text } })
+        })
+        this.runner.ended.connect(fn(status: Int) {
+            this.output.write("Ended with status ${status}", match status { 0 => this.look.colors.good, _ => this.look.colors.error })
+        })
     }
-    // Until the compiler answers, the problems are examples.
-    private fn sample() {
-        this.notes.notes = [parts.Note(true, "unknown variable 'way'", "src/air.rook", 23, 20),
-                            parts.Note(false, "the import 'strings' is not used", "src/view.rook", 10, 8)]
-        this.pages.counts = [2, 0, 0]
-        let c = this.look.colors
-        this.output.lines = [parts.Line("$ rook run --watch", c.faint), parts.Line("Compiled 4 files in 38 ms", c.text),
-                             parts.Line("Watching for changes", c.good)]
-        this.tree.entries = this.read(this.project)
-        for entry in this.tree.entries { if entry.name == "src" { this.tree.toggle(entry) } }
-        this.tree.refresh()
-        for name in ["src/main.rook", "src/view.rook", "rook.json", "src/air.rook"] { this.open(path.join(this.project, name)) }
-        if this.sheets.length > 1 {
-            this.sheets[1].stored = -1
-            this.root.focus.focus(this.area)
-        }
-    }
 
+    private fn covers() -> [ui.Control] { let list: [ui.Control] = [this.palette, this.options, this.ask]; return list }
     private fn compact() -> Bool { return canvasWidth() < 900 }
     private fn arrange() {
         let safe = display.safeArea()
@@ -207,7 +813,7 @@ class Shell extends App {
         let bottom = safe.y + safe.h - foot
         let button = head - 6
 
-        this.palette.place(safe.x, safe.y, safe.w, safe.h)
+        for cover in this.covers() { cover.place(safe.x, safe.y, safe.w, safe.h) }
         var right = safe.x + safe.w - 6
         let line = safe.y + 3
         this.menu.icon = match compact { true => "menu", false => "left panel" }
@@ -220,18 +826,20 @@ class Shell extends App {
         this.panelTool.lit = match compact { true => this.sheet, false => this.panelShown }
         right -= button + 8
         this.stop.place(right, line, button, button)
-        this.stop.enabled = false
+        this.stop.enabled = this.runner.running()
+        this.stop.tint = match this.stop.enabled { true => this.look.colors.error, false => this.look.colors.strong }
         let wide = this.play.wide(button)
         right -= wide
         this.play.place(right, line, wide, button)
+        this.play.enabled = this.project != ""
         this.finder.visible = !compact
         let room = min(460, safe.w * 0.34)
         this.finder.place(floor(safe.x + (safe.w - room) / 2), safe.y + 5, floor(room), head - 10)
 
         var left = safe.x
-        this.tree.visible = this.sideShown && !compact || compact && this.drawer
+        this.tree.visible = this.project != "" && (this.sideShown && !compact || compact && this.drawer)
         this.add.visible = this.tree.visible
-        this.sideEdge.visible = this.sideShown && !compact
+        this.sideEdge.visible = this.tree.visible && !compact
         if this.tree.visible {
             let wide = match compact { true => min(300, safe.w * 0.7), false => this.sideWidth }
             this.tree.place(left, top + 32, wide, bottom - top - 32)
@@ -243,11 +851,13 @@ class Shell extends App {
         let panel = match compact { true => this.sheet, false => this.panelShown }
         let tall = match compact { true => floor(safe.h * 0.45), false => this.panelHeight }
         let titles = match compact { true => 40.0, false => 32.0 }
-        this.panelEdge.visible = panel
+        this.panelEdge.visible = panel && !compact
         this.pages.visible = panel
         this.shut.visible = panel
         this.notes.visible = panel && this.pages.selected == 0
         this.output.visible = panel && this.pages.selected == 1
+        this.results.visible = panel && this.pages.selected == 2
+        this.wanted.visible = this.results.visible
         if panel {
             low -= tall
             this.panelEdge.place(left, low - 3, width, 7)
@@ -255,6 +865,8 @@ class Shell extends App {
             this.shut.place(left + width - titles - 2, low + 3, titles - 4, titles - 4)
             this.notes.place(left, low + titles + 2, width, tall - titles - 2)
             this.output.place(left, low + titles + 2, width, tall - titles - 2)
+            this.wanted.place(left + 14, low + titles + 8, min(420, width - 28), 26)
+            this.results.place(left, low + titles + 40, width, tall - titles - 40)
         }
         let tab = match compact { true => 40.0, false => 34.0 }
         this.tabs.sheets = this.sheets
@@ -264,16 +876,106 @@ class Shell extends App {
         this.trail.place(left, top + tab, width, path)
         this.area.visible = this.sheets.length > 0
         this.area.place(left, top + tab + path, width, low - top - tab - path)
+        if !this.area.visible { this.bar.visible = false }
+        let find = min(440, width - 16)
+        this.bar.place(left + width - find - 12, top + tab + 4, find, this.bar.tall())
+        this.area.found = match this.bar.visible { true => this.bar.matches, false => [] }
+        this.area.foundLength = this.bar.words.value.length
+    }
+    private fn keys() {
+        if this.palette.visible || this.ask.visible || this.options.visible { return }
+        let shift = down("left shift") || down("right shift") || down("shift")
+        if pressed("f5") { if shift { this.halt() } else { this.start() } }
+        if pressed("f12") && this.sheets.length > 0 { this.jump(this.area.document.caret) }
+        if !(down("left ctrl") || down("right ctrl") || down("ctrl") || down("left gui") || down("right gui")) || down("right alt") { return }
+        if pressed("s") { if shift { this.storeAll() } else { this.save() } }
+        if pressed("o") { if shift { this.findName() } else { this.chooseFolder(this.home()) } }
+        if pressed("=") || pressed("keypad +") { this.resizeAll(0.125) }
+        if pressed("-") || pressed("keypad -") { this.resizeAll(-0.125) }
+        if pressed("space") && this.area.focused { this.complete() }
+        if pressed("r") { this.findRecent() }
+        if this.project == "" { return }
+        if pressed("p") { if shift { this.findCommand() } else { this.findFile() } }
+        if pressed("f") { if shift { this.findEverywhere() } else { this.findText() } }
+        if pressed("h") { this.findText() }
+        if pressed("g") { this.findLine() }
+        if pressed("i") && shift { this.format() }
+        if pressed("m") && shift { this.page(0) }
+        if pressed("n") { this.make(this.project, false) }
+        if pressed("b") { this.toggleSide() }
+        if pressed("j") { this.togglePanel() }
+        if pressed("w") && this.sheets.length > 0 { this.close(this.current) }
+        if pressed("tab") && this.sheets.length > 1 { this.show((this.current + match shift { true => this.sheets.length - 1, false => 1 }) % this.sheets.length); this.focusPage() }
+    }
+    private fn background(dt: Float) {
+        this.quiet += dt
+        this.checked += dt
+        this.service.poll()
+        this.runner.poll()
+        if this.stale && this.quiet > 0.25 { this.tell() }
+        if !this.scanner.done && this.project != "" {
+            this.scanner.step(3)
+            if this.scanner.done {
+                this.files = this.scanner.files
+                if this.palette.visible && this.palette.all.length == 0 { this.palette.all = this.fileHits(); this.palette.search(this.palette.field.value) }
+            }
+        }
+        if !this.search.done {
+            this.search.step(5)
+            let found = this.search.matches
+            for i in this.results.notes.length..found.length {
+                let item = found[i]
+                this.results.notes.push(parts.Note(parts.FOUND, strings.trim(item.text), item.file, item.line, item.column, item.column))
+            }
+            this.pages.counts = [this.notes.notes.length, 0, this.results.notes.length]
+        }
+        this.results.empty = match this.wanted.value { "" => "", _ => match this.search.done { true => "Nothing found", false => "Searching…" } }
+        this.notes.empty = match this.service.state { "ready" => "No problems in the open files", "missing" => "Rook was not found, so there are no checks: ${this.service.problem}", _ => match system.mobile() { true => "Checks need the compiler, which phones do not have yet", false => "Starting the language service…" } }
+        if this.checked > 1.5 && this.project != "" {
+            this.checked = 0
+            this.compare()
+            this.watchFolders()
+            this.keep()
+        }
+        this.messageTime = max(0, this.messageTime - dt)
+    }
+    private var folderTimes: collections.Map<String, Int> = collections.Map<String, Int>()
+    // Reads the tree again when something was added to or removed from an open folder.
+    private fn watchFolders() {
+        let folders = [this.project]
+        this.openFolders(this.tree.entries, folders)
+        var changed = false
+        for folder in folders {
+            let time = disk.changed(folder)
+            match this.folderTimes.get(folder) { Some(before) => { if before != time { changed = true } }, None => {} }
+            this.folderTimes.set(folder, time)
+        }
+        if changed { this.refreshTree() }
+    }
+    private fn openFolders(entries: [parts.Entry], folders: [String]) {
+        for entry in entries { if entry.open { folders.push(entry.path); this.openFolders(entry.children, folders) } }
     }
     override fn update(dt: Float) {
         this.arrange()
-        if down("left ctrl") || down("right ctrl") || down("ctrl") {
-            if pressed("p") { if down("left shift") || down("right shift") || down("shift") { this.findCommand() } else { this.findFile() } }
-            if pressed("b") { this.sideShown = !this.sideShown }
-            if pressed("j") { this.togglePanel() }
-            if pressed("w") && this.sheets.length > 0 { this.close(this.current) }
-        }
+        this.keys()
         this.root.update()
+        this.useStarts()
+        this.arrange()
+        this.background(dt)
+        let moved = mouseX() != this.lastX || mouseY() != this.lastY || mouseWheelY() != 0 || down("mouse1") || this.quiet < 1
+        this.lastX = mouseX()
+        this.lastY = mouseY()
+        if moved { this.idle = 0 }
+        this.idle += dt
+        if this.idle > 1 && this.scanner.done && this.search.done {
+            display.rest(match this.runner.running() || this.service.busy() || this.stale { true => 0.03, false => 0.2 })
+        }
+    }
+    override fn shutdown() {
+        this.keep()
+        this.keepPreferences()
+        this.runner.stop()
+        this.service.stop()
     }
     private fn status(y: Float, x: Float, width: Float) {
         let c = this.look.colors
@@ -281,17 +983,25 @@ class Shell extends App {
         look.fill(x, y, width, 1, c.line)
         var errors = 0
         var warnings = 0
-        for note in this.notes.notes { if note.error { errors += 1 } else { warnings += 1 } }
+        for note in this.notes.notes { if note.kind == parts.ERROR { errors += 1 } else { warnings += 1 } }
         var at = x + 12
         look.icon("error", at, y + 5, 14, match errors > 0 { true => c.error, false => c.faint })
         this.look.note("${errors}", at + 19, y, 25, c.muted)
         at += 40
         look.icon("warning", at, y + 5, 14, match warnings > 0 { true => c.warning, false => c.faint })
         this.look.note("${warnings}", at + 19, y, 25, c.muted)
-        if this.sheets.length == 0 { return }
-        let caret = this.area.document.caret
+        at += 48
+        if this.messageTime > 0 { this.look.note(this.look.cut(this.message, width - 480), at, y, 25, match this.messageBad { true => c.error, false => c.text }) }
+        else if this.runner.running() { this.look.note("Running", at, y, 25, c.good) }
         var right = x + width - 14
-        for part in ["UTF-8", "Spaces: 4", "Ln ${caret.line + 1}, Col ${caret.column + 1}"] {
+        let texts = [match this.service.state { "ready" => "Rook ${this.service.version}", "missing" => "Rook not found", "off" => "", _ => "Rook…" }]
+        if this.sheets.length > 0 {
+            let caret = this.area.document.caret
+            texts.push("Spaces: ${this.area.document.language.indent}")
+            texts.push("Ln ${caret.line + 1}, Col ${caret.column + 1}")
+        }
+        for part in texts {
+            if part == "" { continue }
             right -= this.look.noteWidth(part)
             this.look.note(part, right, y, 25, c.muted)
             right -= 22
@@ -307,15 +1017,23 @@ class Shell extends App {
         look.fill(0, 0, canvasWidth(), safe.y + head, c.frame)
         look.fill(0, 0, safe.x, canvasHeight(), c.frame)
         look.fill(0, safe.y + head - 1, canvasWidth(), 1, c.line)
-        this.look.write(path.name(this.project), this.menu.x + this.menu.width + 8, safe.y, head, c.text)
+        this.look.write(match this.project { "" => "CASIDE", _ => path.name(this.project) }, this.menu.x + this.menu.width + 8, safe.y, head, c.text)
         if foot > 0 { this.status(safe.y + safe.h - foot, 0, canvasWidth()) }
         if this.tree.visible && !compact {
             look.fill(safe.x, safe.y + head, this.sideWidth, safe.h - head - foot, c.side)
             this.look.note("Files", safe.x + 14, safe.y + head + 2, 28, c.muted)
         }
-        if this.pages.visible { look.fill(this.pages.x, this.pages.y, canvasWidth(), safe.y + safe.h - foot - this.pages.y, c.side) }
+        if this.pages.visible {
+            look.fill(this.pages.x, this.pages.y, canvasWidth(), safe.y + safe.h - foot - this.pages.y, c.side)
+            if compact { look.fill(this.pages.x, this.pages.y, canvasWidth(), 1, c.line) }
+        }
+        if this.wanted.visible {
+            gfx.roundedRect(this.wanted.x - 3, this.wanted.y, this.wanted.width + 6, this.wanted.height, 4, gfx.Color(c.page))
+            gfx.outline(this.wanted.x - 3, this.wanted.y, this.wanted.width + 6, this.wanted.height, 1, gfx.Color(match this.wanted.focused { true => c.accent, false => c.line }), 4)
+            if this.wanted.value == "" { this.look.write("Search in all files", this.wanted.x + 7, this.wanted.y, 26, c.faint) }
+        }
         if this.sheets.length == 0 { this.empty() }
-        if compact && this.drawer {
+        if compact && this.drawer && this.tree.visible {
             this.tree.visible = false
             this.add.visible = false
             this.root.draw()
@@ -327,26 +1045,64 @@ class Shell extends App {
             this.look.note("Files", safe.x + 14, safe.y + head + 2, 28, c.muted)
             this.tree.drawTree()
             this.add.drawTree()
+            for cover in this.covers() { if cover.visible { cover.drawTree() } }
         } else { this.root.draw() }
+        if compact && this.messageTime > 0 {
+            let text = this.look.cut(this.message, safe.w - 60)
+            let wide = this.look.width(text) + 28
+            let x = floor(safe.x + (safe.w - wide) / 2)
+            gfx.roundedRect(x, safe.y + safe.h - 48, wide, 34, 6, gfx.Color(c.raised))
+            gfx.outline(x, safe.y + safe.h - 48, wide, 34, 1, gfx.Color(c.strong), 6)
+            this.look.write(text, x + 14, safe.y + safe.h - 48, 34, match this.messageBad { true => c.error, false => c.text })
+        }
+    }
+    // What to do without an open file.
+    private fn starts() -> [parts.Hit] {
+        if this.project == "" {
+            return [parts.Hit("Open a folder", "", "Ctrl O", fn() { this.chooseFolder(this.home()) }), parts.Hit("New project", "", "", fn() { this.newProject() }),
+                    parts.Hit("Open a recent project", "", "Ctrl R", fn() { this.findRecent() })]
+        }
+        return [parts.Hit("Open a file", "", "Ctrl P", fn() { this.findFile() }), parts.Hit("Run a command", "", "Ctrl Shift P", fn() { this.findCommand() }),
+                parts.Hit("Search the project", "", "Ctrl Shift F", fn() { this.findEverywhere() }), parts.Hit("Run the project", "", "F5", fn() { this.start() })]
+    }
+    private fn startBox(index: Int) -> Box {
+        let tall = match this.compact() { true => 42.0, false => 30.0 }
+        return Box(floor(this.tabs.x + this.tabs.width / 2 - 180), this.tabs.y + match this.compact() { true => 40.0, false => 120.0 } + index * tall, 360, tall)
     }
     private fn empty() {
         let c = this.look.colors
-        let x = this.tabs.x + this.tabs.width / 2
-        let y = this.tabs.y + 120
-        let rows = [["Open a file", "Ctrl P"], ["Run a command", "Ctrl Shift P"], ["Search the project", "Ctrl Shift F"], ["Run the project", "F5"]]
+        let rows = this.starts()
         for i in 0..rows.length {
-            let name = rows[i][0]
-            this.look.write(name, x - 16 - this.look.width(name), y + i * 30, 30, c.muted)
-            this.look.note(rows[i][1], x + 16, y + i * 30, 30, c.text)
+            let box = this.startBox(i)
+            let over = box.contains(mouseX(), mouseY())
+            this.look.write(rows[i].name, box.x + 164 - this.look.width(rows[i].name), box.y, box.h, match over { true => c.accent, false => c.muted })
+            this.look.note(rows[i].keys, box.x + 196, box.y, box.h, c.text)
         }
+    }
+    private fn useStarts() {
+        if this.sheets.length > 0 || !pressed("mouse1") || this.palette.visible || this.ask.visible || this.options.visible || this.drawer { return }
+        let rows = this.starts()
+        for i in 0..rows.length { if this.startBox(i).contains(mouseX(), mouseY()) { let run = rows[i].run; run(); return } }
     }
 }
 
+private const STARTER = "import game\n\nfn main() {\n    window(320, 180, \"My game\", 3)\n    while running() {\n        clear(0x202030)\n        text(\"Hello\", 140, 84, 0xffffff, 1)\n        present()\n    }\n}\n"
+
+private fn shorten(text: String) -> String {
+    let line = strings.replace(text, "\n", " ")
+    if line.length <= 64 { return line }
+    return substring(line, 0, 63) + "…"
+}
+fn setting(name: String) -> String { return match env.get(name) { Some(value) => value, None => "" } }
+
 fn main() {
     let args = env.args()
-    let project = match args.length > 0 { true => args[0], false => match env.currentDir() { Ok(value) => value, Err(message) => "." } }
-    let style = look.Look()
-    if setting("CASIDE_THEME") == "light" { style.colors = look.light() }
+    var project = ""
+    if args.length > 0 {
+        project = args[0]
+        match env.currentDir() { Ok(folder) => { project = path.join(folder, project) }, Err(_) => {} }
+        while project.length > 1 && strings.endsWith(project, "/") { project = substring(project, 0, project.length - 1) }
+    }
     var width = 1280
     var height = 800
     var scale = 1
@@ -359,6 +1115,5 @@ fn main() {
     config.resizable = true
     config.quitOnEscape = false
     config.pauseOnBlur = false
-    runWithConfig(Shell(style, project), config)
+    runWithConfig(Shell(look.Look(), project), config)
 }
-fn setting(name: String) -> String { return match env.get(name) { Some(value) => value, None => "" } }

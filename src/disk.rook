@@ -1,0 +1,130 @@
+namespace disk
+// Files of a project.
+import core
+import env
+import fs
+import path
+import strings
+import time
+
+fn isFolder(file: String) -> Bool {
+    return match fs.info(file) { Ok(info) => match info.kind { Directory => true, _ => false }, Err(_) => false }
+}
+fn exists(file: String) -> Bool { return match fs.exists(file) { Ok(value) => value, Err(_) => false } }
+// When the file changed last, or -1 if it is gone.
+fn changed(file: String) -> Int { return match fs.info(file) { Ok(info) => info.modified, Err(_) => -1 } }
+
+// Writes beside the file first, so that a full disk or a crash keeps the old content.
+fn store(file: String, text: String) -> core.Result<Int, String> {
+    let next = file + ".caside-new"
+    if exists(file) {
+        // The copy has the permissions of the file.
+        match fs.copy(file, next) { Ok(_) => {}, Err(message) => { return Err(message) } }
+    }
+    match fs.writeText(next, text) {
+        Ok(_) => {}
+        Err(message) => { _ = fs.remove(next); return Err(message) }
+    }
+    match fs.rename(next, file) {
+        Ok(_) => { return Ok(changed(file)) }
+        Err(message) => { _ = fs.remove(next); return Err(message) }
+    }
+}
+
+// Deletes a file or a folder with its content. Links are deleted, not what they point to.
+fn erase(file: String) -> core.Result<Bool, String> {
+    match fs.remove(file) { Ok(gone) => { return Ok(gone) }, Err(_) => {} }
+    match fs.list(file) {
+        Ok(names) => {
+            for name in names { match erase(path.join(file, name)) { Ok(_) => {}, Err(message) => { return Err(message) } } }
+        }
+        Err(message) => { return Err(message) }
+    }
+    return fs.remove(file)
+}
+
+fn inside(file: String, folder: String) -> String {
+    if strings.startsWith(file, folder + "/") { return substring(file, folder.length + 1, file.length - folder.length - 1) }
+    return file
+}
+
+private fn skipped(name: String) -> Bool {
+    return strings.startsWith(name, ".") || name == "build" || name == "dist" || name == "node_modules" || strings.endsWith(name, ".caside-new")
+}
+
+// Finds all files of a project, a few milliseconds at a time.
+class Scanner {
+    var root: String
+    var files: [String] = []
+    var done: Bool = false
+    private var folders: [String] = []
+    constructor(root: String) { this.root = root; this.folders.push(root) }
+    fn step(millis: Int) {
+        let until = time.monotonicMillis() + millis
+        while this.folders.length > 0 && this.files.length < 50000 && time.monotonicMillis() < until {
+            let folder = this.folders.pop()
+            for name in match fs.list(folder) { Ok(names) => names, Err(_) => [] } {
+                if skipped(name) { continue }
+                let full = path.join(folder, name)
+                if isFolder(full) { this.folders.push(full) } else { this.files.push(full) }
+            }
+        }
+        this.done = this.folders.length == 0 || this.files.length >= 50000
+    }
+}
+
+class Match {
+    var file: String
+    var line: Int
+    var column: Int
+    var text: String
+}
+private const MOST = 1000
+private const TEXTS = ".rook .rksl .glsl .json .md .txt .ui .style .cdb .csv .xml .html .css .js .ts .toml .yml .yaml .sh .py .c .h .cpp .hpp .cmake .ini .cfg"
+
+// Looks for a text in the files of a project, a few milliseconds at a time.
+class Search {
+    var text: String
+    var matches: [Match] = []
+    var done: Bool = false
+    private var files: [String]
+    private var next: Int = 0
+    constructor(text: String, files: [String]) { this.text = strings.lower(text); this.files = files; this.done = text == "" }
+    private fn readable(file: String) -> Bool {
+        for end in strings.split(TEXTS, " ") { if strings.endsWith(file, end) { return true } }
+        return false
+    }
+    fn step(millis: Int) {
+        let until = time.monotonicMillis() + millis
+        while !this.done && time.monotonicMillis() < until {
+            if this.next >= this.files.length || this.matches.length >= MOST { this.done = true; return }
+            let file = this.files[this.next]
+            this.next += 1
+            if !this.readable(file) { continue }
+            let content = match fs.readText(file) { Ok(value) => value, Err(_) => "" }
+            if content.length > 2000000 || !strings.contains(strings.lower(content), this.text) { continue }
+            let lines = strings.lines(content)
+            for i in 0..lines.length {
+                match strings.indexOf(strings.lower(lines[i]), this.text) {
+                    Some(column) => { this.matches.push(Match(file, i, column, lines[i])) }
+                    None => {}
+                }
+                if this.matches.length >= MOST { break }
+            }
+        }
+    }
+}
+
+test "failed save keeps the file" {
+    let folder = path.join(match env.get("TMPDIR") { Some(value) => value, None => "/tmp" }, "caside-test-${time.unixMillis()}")
+    _ = fs.createDirs(folder)
+    let file = path.join(folder, "a.rook")
+    assert(match store(file, "one") { Ok(_) => true, Err(_) => false }, "new file")
+    // A folder with the name of the new copy makes the save fail.
+    _ = fs.createDirs(path.join(file + ".caside-new", "full"))
+    assert(match store(file, "two") { Ok(_) => false, Err(_) => true }, "failure is reported")
+    assert(match fs.readText(file) { Ok(text) => text == "one", Err(_) => false }, "old content stays")
+    _ = erase(file + ".caside-new")
+    assert(match store(file, "two") { Ok(_) => true, Err(_) => false } && match fs.readText(file) { Ok(text) => text == "two", Err(_) => false }, "saved")
+    assert(match erase(folder) { Ok(_) => true, Err(_) => false } && !exists(folder), "erased")
+}
