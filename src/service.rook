@@ -178,7 +178,7 @@ class Service {
     }
     private fn place(file: String, line: Int, column: Int) -> json.Value {
         return object([("textDocument", object([("uri", words(uriOf(file)))])),
-                       ("position", object([("line", json.fromInt(line)), ("character", json.fromInt(units(this.lineOf(file, line), column)))]))])
+            ("position", object([("line", json.fromInt(line)), ("character", json.fromInt(units(this.lineOf(file, line), column)))]))])
     }
     fn complete(file: String, line: Int, column: Int, then: fn([Item])) {
         if this.state != "ready" { return }
@@ -274,7 +274,7 @@ class Service {
                 let content = this.lineOf(file, line)
                 let from = columns(content, intAt(start, "character"))
                 problems.push(Problem(intAt(entry, "severity") != 2, textAt(entry, "message"), line, from,
-                                      columns(content, intAt(at(at(entry, "range"), "end"), "character"))))
+                    columns(content, intAt(at(at(entry, "range"), "end"), "character"))))
             }
             this.found.emit((file, problems))
             return

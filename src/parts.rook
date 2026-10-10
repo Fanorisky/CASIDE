@@ -428,7 +428,7 @@ class NoteList extends Rows {
         let note = this.notes[index]
         if this.over(box) { look.fill(box.x, box.y, box.w, box.h, c.hover) }
         look.icon(match note.kind { 0 => "error", 1 => "warning", _ => "search" }, box.x + 14, floor(box.y + (box.h - 14) / 2), 14,
-                  match note.kind { 0 => c.error, 1 => c.warning, _ => c.faint })
+            match note.kind { 0 => c.error, 1 => c.warning, _ => c.faint })
         var file = note.path
         if strings.startsWith(file, this.root + "/") { file = substring(file, this.root.length + 1, file.length - this.root.length - 1) }
         let place = "${file}:${note.line + 1}"
@@ -1019,6 +1019,6 @@ class CodePage extends code.CodeArea {
         let box = Box(clamp(this.lastX, this.x + 4, max(this.x + 4, this.x + this.width - wide - 28)), this.lastY - lines.length * 20 - 18, wide + 20, lines.length * 20 + 10)
         if box.y < this.y { box.y = this.lastY + 18 }
         above(box, c)
-        for i in 0..lines.length { this.look.mono[0].draw(this.look.cut(lines[i], 700), box.x + 10, floor(box.y + 9 + i * 20), gfx.Color(c.text)) }
+        for i in 0..lines.length { this.look.mono[0].draw(this.look.cut(lines[i], 700), box.x + 10, floor(box.y + 6 + i * 20), gfx.Color(c.text)) }
     }
 }

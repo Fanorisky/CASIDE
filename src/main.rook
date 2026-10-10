@@ -343,18 +343,18 @@ class Shell extends App {
     // Changes in the project
     private fn make(folder: String, isFolder: Bool) {
         this.ask.askText(match isFolder { true => "New folder", false => "New file" }, "in ${disk.inside(folder, path.parent(this.project))}",
-                         match isFolder { true => "", false => "name.rook" }, [parts.Choice("Create", fn(name: String) {
-            let file = path.join(folder, strings.trim(name))
-            if strings.trim(name) == "" || disk.exists(file) { this.say("${path.name(file)} already exists", true); return }
-            if isFolder { match fs.createDirs(file) { Ok(_) => {}, Err(message) => { this.say(message, true); return } } }
-            else {
-                _ = fs.createDirs(path.parent(file))
-                match fs.writeText(file, "") { Ok(_) => {}, Err(message) => { this.say(message, true); return } }
-            }
-            this.expand(path.parent(file))
-            this.refreshTree()
-            if !isFolder { this.open(file) }
-        }), parts.Choice("Cancel", fn(name: String) {})])
+            match isFolder { true => "", false => "name.rook" }, [parts.Choice("Create", fn(name: String) {
+                let file = path.join(folder, strings.trim(name))
+                if strings.trim(name) == "" || disk.exists(file) { this.say("${path.name(file)} already exists", true); return }
+                if isFolder { match fs.createDirs(file) { Ok(_) => {}, Err(message) => { this.say(message, true); return } } }
+                else {
+                    _ = fs.createDirs(path.parent(file))
+                    match fs.writeText(file, "") { Ok(_) => {}, Err(message) => { this.say(message, true); return } }
+                }
+                this.expand(path.parent(file))
+                this.refreshTree()
+                if !isFolder { this.open(file) }
+            }), parts.Choice("Cancel", fn(name: String) {})])
         this.root.focus.focus(this.ask.field)
     }
     private fn expand(folder: String) { this.expandIn(this.tree.entries, folder) }
@@ -437,7 +437,7 @@ class Shell extends App {
         for sheet in this.here() {
             for problem in this.problems.get(sheet.path) ?? [] {
                 this.area.marks.push(code.Mark(problem.line, problem.from, int(max(problem.to, problem.from + 1)), problem.text,
-                                               match problem.error { true => this.look.colors.error, false => this.look.colors.warning }))
+                    match problem.error { true => this.look.colors.error, false => this.look.colors.warning }))
             }
         }
     }
@@ -739,8 +739,8 @@ class Shell extends App {
         this.wire()
 
         let controls: [ui.Control] = [this.area, this.trail, this.tabs, this.bar, this.panelEdge, this.pages, this.notes, this.output, this.results,
-                        this.wanted, this.shut, this.tree, this.add, this.sideEdge, this.menu, this.finder, this.play, this.stop, this.panelTool,
-                        this.more, this.palette, this.options, this.ask]
+            this.wanted, this.shut, this.tree, this.add, this.sideEdge, this.menu, this.finder, this.play, this.stop, this.panelTool,
+            this.more, this.palette, this.options, this.ask]
         for control in controls { this.root.add(control) }
         this.dress()
         var folder = this.project
@@ -1060,10 +1060,10 @@ class Shell extends App {
     private fn starts() -> [parts.Hit] {
         if this.project == "" {
             return [parts.Hit("Open a folder", "", "Ctrl O", fn() { this.chooseFolder(this.home()) }), parts.Hit("New project", "", "", fn() { this.newProject() }),
-                    parts.Hit("Open a recent project", "", "Ctrl R", fn() { this.findRecent() })]
+                parts.Hit("Open a recent project", "", "Ctrl R", fn() { this.findRecent() })]
         }
         return [parts.Hit("Open a file", "", "Ctrl P", fn() { this.findFile() }), parts.Hit("Run a command", "", "Ctrl Shift P", fn() { this.findCommand() }),
-                parts.Hit("Search the project", "", "Ctrl Shift F", fn() { this.findEverywhere() }), parts.Hit("Run the project", "", "F5", fn() { this.start() })]
+            parts.Hit("Search the project", "", "Ctrl Shift F", fn() { this.findEverywhere() }), parts.Hit("Run the project", "", "F5", fn() { this.start() })]
     }
     private fn startBox(index: Int) -> Box {
         let tall = match this.compact() { true => 42.0, false => 30.0 }

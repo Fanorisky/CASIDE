@@ -84,56 +84,44 @@ fn icon(name: String, x: Float, y: Float, size: Float, color: Int) {
     else if name == "case" {
         p.moveTo(1.6, 12).lineTo(4.8, 4).lineTo(8, 12).moveTo(2.8, 9.2).lineTo(6.8, 9.2).stroke(weight, ink)
         gfx.Path().ellipse(11.4, 9.8, 2.2, 2.2).moveTo(13.7, 7.4).lineTo(13.7, 12.2).stroke(weight, ink)
-    }
-    else if name == "close" { p.moveTo(4.5, 4.5).lineTo(11.5, 11.5).moveTo(11.5, 4.5).lineTo(4.5, 11.5).stroke(weight, ink) }
+    } else if name == "close" { p.moveTo(4.5, 4.5).lineTo(11.5, 11.5).moveTo(11.5, 4.5).lineTo(4.5, 11.5).stroke(weight, ink) }
     else if name == "plus" { p.moveTo(8, 3.5).lineTo(8, 12.5).moveTo(3.5, 8).lineTo(12.5, 8).stroke(weight, ink) }
     else if name == "menu" { p.moveTo(2.5, 4.5).lineTo(13.5, 4.5).moveTo(2.5, 8).lineTo(13.5, 8).moveTo(2.5, 11.5).lineTo(13.5, 11.5).stroke(weight, ink) }
     else if name == "more" { p.ellipse(3.5, 8, 1.1, 1.1).ellipse(8, 8, 1.1, 1.1).ellipse(12.5, 8, 1.1, 1.1).fill(ink) }
     else if name == "search" { p.ellipse(7, 7, 4.2, 4.2).moveTo(10.1, 10.1).lineTo(13.4, 13.4).stroke(weight, ink) }
     else if name == "left panel" {
         p.rectangle(2, 3, 12, 10, 1.6).moveTo(6.2, 3).lineTo(6.2, 13).stroke(weight, ink)
-    }
-    else if name == "bottom panel" {
+    } else if name == "bottom panel" {
         p.rectangle(2, 3, 12, 10, 1.6).moveTo(2, 9.3).lineTo(14, 9.3).stroke(weight, ink)
-    }
-    else if name == "folder" || name == "folder open" {
+    } else if name == "folder" || name == "folder open" {
         p.moveTo(2, 12).lineTo(2, 4.4).lineTo(2.6, 3.6).lineTo(6, 3.6).lineTo(7.4, 5.2).lineTo(13.4, 5.2).lineTo(14, 5.9).lineTo(14, 12)
         p.lineTo(13.3, 12.7).lineTo(2.7, 12.7).close().stroke(weight, ink)
         if name == "folder open" { gfx.Path().moveTo(2.4, 7.8).lineTo(13.6, 7.8).stroke(weight, ink) }
-    }
-    else if name == "file" {
+    } else if name == "file" {
         p.moveTo(3.5, 2.2).lineTo(9.3, 2.2).lineTo(12.5, 5.4).lineTo(12.5, 13.8).lineTo(3.5, 13.8).close()
         p.moveTo(9.2, 2.4).lineTo(9.2, 5.6).lineTo(12.3, 5.6).stroke(weight, ink)
-    }
-    else if name == "code" {
+    } else if name == "code" {
         p.moveTo(5.4, 4.4).lineTo(1.9, 8).lineTo(5.4, 11.6).moveTo(10.6, 4.4).lineTo(14.1, 8).lineTo(10.6, 11.6).stroke(1.4, ink)
-    }
-    else if name == "braces" {
+    } else if name == "braces" {
         p.moveTo(6.4, 3).curveTo(4.4, 3, 4.4, 5).curveTo(4.4, 7.8, 2.8, 8).curveTo(4.4, 8.2, 4.4, 11).curveTo(4.4, 13, 6.4, 13)
         p.moveTo(9.6, 3).curveTo(11.6, 3, 11.6, 5).curveTo(11.6, 7.8, 13.2, 8).curveTo(11.6, 8.2, 11.6, 11).curveTo(11.6, 13, 9.6, 13)
         p.stroke(weight, ink)
-    }
-    else if name == "picture" {
+    } else if name == "picture" {
         p.rectangle(2.2, 3, 11.6, 10, 1.4).moveTo(2.6, 11).lineTo(6, 7.6).lineTo(8.4, 10).lineTo(10.2, 8.3).lineTo(13.4, 11.4).stroke(weight, ink)
         gfx.Path().ellipse(10.7, 5.8, 1, 1).fill(ink)
-    }
-    else if name == "sound" {
+    } else if name == "sound" {
         p.moveTo(6.2, 11.6).lineTo(6.2, 3.6).lineTo(12.6, 2.6).lineTo(12.6, 10.4).stroke(weight, ink)
         gfx.Path().ellipse(4.6, 11.8, 1.8, 1.5).ellipse(11, 10.6, 1.8, 1.5).fill(ink)
-    }
-    else if name == "shader" {
+    } else if name == "shader" {
         p.moveTo(8, 2).lineTo(13.4, 5).lineTo(13.4, 11).lineTo(8, 14).lineTo(2.6, 11).lineTo(2.6, 5).close()
         p.moveTo(2.8, 5.1).lineTo(8, 8).lineTo(13.2, 5.1).moveTo(8, 8).lineTo(8, 13.8).stroke(weight, ink)
-    }
-    else if name == "text" { p.moveTo(3, 4).lineTo(13, 4).moveTo(3, 8).lineTo(13, 8).moveTo(3, 12).lineTo(9, 12).stroke(weight, ink) }
+    } else if name == "text" { p.moveTo(3, 4).lineTo(13, 4).moveTo(3, 8).lineTo(13, 8).moveTo(3, 12).lineTo(9, 12).stroke(weight, ink) }
     else if name == "error" {
         p.ellipse(8, 8, 5.8, 5.8).moveTo(5.9, 5.9).lineTo(10.1, 10.1).moveTo(10.1, 5.9).lineTo(5.9, 10.1).stroke(weight, ink)
-    }
-    else if name == "warning" {
+    } else if name == "warning" {
         p.moveTo(8, 2.4).lineTo(14.2, 13.2).lineTo(1.8, 13.2).close().moveTo(8, 6.4).lineTo(8, 9.8).stroke(weight, ink)
         gfx.Path().ellipse(8, 11.4, 0.8, 0.8).fill(ink)
-    }
-    else if name == "check" { p.moveTo(3.2, 8.4).lineTo(6.6, 11.6).lineTo(12.8, 4.8).stroke(1.5, ink) }
+    } else if name == "check" { p.moveTo(3.2, 8.4).lineTo(6.6, 11.6).lineTo(12.8, 4.8).stroke(1.5, ink) }
     else { assert(false, "unknown icon ${name}") }
     gfx.pop()
 }
