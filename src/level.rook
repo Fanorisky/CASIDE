@@ -1,0 +1,741 @@
+namespace level
+import core
+import bytes
+import collections
+import fs
+import game
+import game.graphics as gfx
+import game.image as image
+import game.tiles as tiles
+import json
+import path
+import strings
+
+// Levels in the JSON format of Tiled. Whatever this editor does not know stays in the file.
+const FLIP_X = 2147483648
+const FLIP_Y = 1073741824
+const TURNED = 536870912
+
+fn bare(id: Int) -> Int { return id % TURNED }
+fn flipsX(id: Int) -> Bool { return id / FLIP_X % 2 == 1 }
+fn flipsY(id: Int) -> Bool { return id / FLIP_Y % 2 == 1 }
+fn turned(id: Int) -> Bool { return id / TURNED % 2 == 1 }
+fn mirrored(id: Int, flag: Int) -> Int { return match id / flag % 2 { 1 => id - flag, _ => id + flag } }
+
+// The fields of a JSON object.
+class Fields {
+    var map: collections.Map<String, json.Value>
+    fn has(name: String) -> Bool { return this.map.contains(name) }
+    fn number(name: String, other: Float = 0) -> Float {
+        return match this.map.get(name) { Some(value) => match json.asFloat(value) { Ok(number) => number, Err(_) => other }, None => other }
+    }
+    fn whole(name: String, other: Int = 0) -> Int { return int(this.number(name, float(other))) }
+    fn text(name: String) -> String {
+        return match this.map.get(name) { Some(value) => match value { Text(text) => text, _ => "" }, None => "" }
+    }
+    fn yes(name: String, other: Bool = false) -> Bool {
+        return match this.map.get(name) { Some(value) => match value { Boolean(on) => on, _ => other }, None => other }
+    }
+    fn list(name: String) -> [json.Value] {
+        return match this.map.get(name) { Some(value) => match value { Array(items) => items, _ => nothing() }, None => nothing() }
+    }
+    fn set(name: String, value: json.Value) { this.map.set(name, value) }
+    fn setNumber(name: String, value: Float) { this.map.set(name, json.Value.Number(numeral(value))) }
+    fn setText(name: String, value: String) { this.map.set(name, json.Value.Text(value)) }
+    fn setYes(name: String, value: Bool) { this.map.set(name, json.Value.Boolean(value)) }
+    fn copy() -> Fields { return fieldsOf(copied(json.Value.Object(this.map))) }
+
+    // The name of a kind has another key in some versions of the format.
+    fn kind() -> String { return match this.has("class") { true => this.text("class"), false => this.text("type") } }
+    fn setKind(value: String) { this.setText(match this.has("class") { true => "class", false => "type" }, value) }
+
+    // Properties that people add.
+    fn properties() -> [Fields] {
+        let found: [Fields] = []
+        for value in this.list("properties") { found.push(fieldsOf(value)) }
+        return found
+    }
+    fn addProperty(name: String, kind: String) -> Bool {
+        for old in this.properties() { if old.text("name") == name { return false } }
+        let fresh = Fields(collections.Map<String, json.Value>())
+        fresh.setText("name", name)
+        fresh.setText("type", kind)
+        fresh.set("value", match kind {
+            "bool" => json.Value.Boolean(false)
+            "int" => json.Value.Number("0")
+            "float" => json.Value.Number("0")
+            "color" => json.Value.Text("#ffffffff")
+            _ => json.Value.Text("")
+        })
+        let all = this.list("properties")
+        all.push(json.Value.Object(fresh.map))
+        this.set("properties", json.Value.Array(all))
+        return true
+    }
+    fn removeProperty(name: String) {
+        let kept: [json.Value] = []
+        for value in this.list("properties") { if fieldsOf(value).text("name") != name { kept.push(value) } }
+        if kept.length == 0 { _ = this.map.remove("properties") } else { this.set("properties", json.Value.Array(kept)) }
+    }
+}
+private fn nothing() -> [json.Value] { let empty: [json.Value] = []; return empty }
+fn fieldsOf(value: json.Value) -> Fields {
+    return match value { Object(map) => Fields(map), _ => Fields(collections.Map<String, json.Value>()) }
+}
+fn copied(value: json.Value) -> json.Value {
+    match value {
+        Array(items) => {
+            let fresh: [json.Value] = []
+            for item in items { fresh.push(copied(item)) }
+            return json.Value.Array(fresh)
+        }
+        Object(map) => {
+            let fresh = collections.Map<String, json.Value>()
+            for key in map.keys() { match map.get(key) { Some(item) => fresh.set(key, copied(item)), None => {} } }
+            return json.Value.Object(fresh)
+        }
+        _ => { return value }
+    }
+}
+// Whole numbers without a dot, others with at most three digits behind it.
+fn numeral(value: Float) -> String {
+    let rounded = floor(value * 1000 + 0.5) / 1000
+    if rounded == floor(rounded) && abs(rounded) < 1000000000000000.0 { return str(int(rounded)) }
+    return str(rounded)
+}
+
+class TileSet {
+    var fields: Fields
+    var first: Int
+    var tileWidth: Int = 0
+    var tileHeight: Int = 0
+    var columns: Int = 0
+    var count: Int = 0
+    var margin: Int = 0
+    var spacing: Int = 0
+    var name: String = ""
+    var texture: Int = 0
+    // For the fast way to draw layers. Empty if the picture has gaps between its tiles.
+    var fast: [tiles.TileSet] = []
+    var problem: String = ""
+    fn sourceX(id: Int) -> Int { return this.margin + (id - this.first) % this.columns * (this.tileWidth + this.spacing) }
+    fn sourceY(id: Int) -> Int { return this.margin + (id - this.first) / this.columns * (this.tileHeight + this.spacing) }
+    fn draw(id: Int, x: Float, y: Float, width: Float, height: Float, flags: Int = 0, alpha: Float = 1) {
+        if this.texture == 0 { gfx.rectangle(x, y, width, height, gfx.Color(0xc04870, 0.5 * alpha)); return }
+        var flipX = flipsX(flags)
+        var flipY = flipsY(flags)
+        var angle = 0.0
+        var wide = width
+        var high = height
+        if turned(flags) {
+            angle = 1.5707963267948966
+            let old = flipX
+            flipX = flipY
+            flipY = !old
+            wide = height
+            high = width
+        }
+        gfx.castrelSprite(this.texture, this.sourceX(id), this.sourceY(id), this.tileWidth, this.tileHeight,
+            x + width / 2, y + height / 2, wide, high, angle, 0.5, 0.5, flipX, flipY, 0xffffff, alpha)
+    }
+}
+
+// The cells of a layer. Copies of the layer share them.
+class Grid {
+    var cells: [Int]
+    var version: Int = 0
+    // The places that changed, for whoever draws them.
+    var changed: [Int] = []
+    var shown: [Shown] = []
+    fn put(place: Int, id: Int) {
+        this.cells[place] = id
+        this.version += 1
+        this.changed.push(place)
+    }
+}
+// A grid as the graphics want it: one layer for each picture without gaps, and the cells that need more.
+class Shown {
+    var sets: Int
+    var layers: [tiles.TileLayer] = []
+    var firsts: [Int] = []
+    // The first number behind each picture.
+    var ends: [Int] = []
+    var odd: collections.Map<Int, Bool> = collections.Map<Int, Bool>()
+}
+class Layer {
+    var fields: Fields
+    var grids: [Grid] = []
+    var things: [Fields] = []
+    fn kind() -> String { return this.fields.text("type") }
+    fn name() -> String { return this.fields.text("name") }
+    fn isTiles() -> Bool { return this.grids.length > 0 }
+    fn isThings() -> Bool { return this.kind() == "objectgroup" }
+    fn copy() -> Layer {
+        let fresh = Layer(this.fields.copy())
+        fresh.grids = collections.copy(this.grids)
+        for thing in this.things { fresh.things.push(thing.copy()) }
+        return fresh
+    }
+}
+private class State { var fields: Fields; var layers: [Layer]; var sets: [TileSet] }
+private class Step {
+    var states: [State] = []
+    var grid: [Grid] = []
+    var places: [Int] = []
+    var before: [Int] = []
+    var after: [Int] = []
+}
+
+class Level {
+    var fields: Fields
+    var file: String
+    var layers: [Layer] = []
+    var sets: [TileSet] = []
+    // Counts changes, also those of undo.
+    var version: Int = 0
+    private var past: [Step] = []
+    private var future: [Step] = []
+    private var open: [State] = []
+    private var stroke: [Step] = []
+    private var touched: collections.Map<Int, Int> = collections.Map<Int, Int>()
+    // How the file spells itself.
+    var compact: Bool = false
+    var ending: String = "\n"
+
+    fn width() -> Int { return this.fields.whole("width") }
+    fn height() -> Int { return this.fields.whole("height") }
+    fn tileWidth() -> Int { return this.fields.whole("tilewidth") }
+    fn tileHeight() -> Int { return this.fields.whole("tileheight") }
+    fn setOf(id: Int) -> [TileSet] {
+        let tile = bare(id)
+        var best: [TileSet] = []
+        for item in this.sets { if tile >= item.first && tile < item.first + item.count { best = [item] } }
+        return best
+    }
+
+    // Changes other than those of cells happen between begin() and commit().
+    fn begin() { if this.open.length == 0 { this.open = [this.state()] } }
+    fn commit() {
+        if this.open.length == 0 { return }
+        let step = Step()
+        step.states = [this.open[0], this.state()]
+        this.open = []
+        this.push(step)
+    }
+    fn change(run: fn()) { this.begin(); run(); this.commit() }
+    // Takes back what happened since begin().
+    fn cancel() { if this.open.length > 0 { let old = this.open[0]; this.open = []; this.apply(old); this.version += 1 } }
+    private fn push(step: Step) {
+        this.past.push(step)
+        if this.past.length > 200 { this.past.remove(0) }
+        this.future.clear()
+        this.version += 1
+    }
+    private fn state() -> State {
+        let layers: [Layer] = []
+        for layer in this.layers { layers.push(layer.copy()) }
+        return State(this.fields.copy(), layers, collections.copy(this.sets))
+    }
+    private fn apply(state: State) {
+        this.fields = state.fields.copy()
+        this.sets = collections.copy(state.sets)
+        this.layers = []
+        for layer in state.layers { this.layers.push(layer.copy()) }
+    }
+    // Cells change one by one until endStroke(), which makes them one step for undo.
+    fn paint(layer: Layer, column: Int, row: Int, id: Int) {
+        if column < 0 || row < 0 || column >= this.width() || row >= this.height() || layer.grids.length == 0 { return }
+        let grid = layer.grids[0]
+        let place = row * this.width() + column
+        if grid.cells[place] == id { return }
+        if this.stroke.length == 0 { let step = Step(); step.grid = [grid]; this.stroke = [step]; this.touched.clear() }
+        let step = this.stroke[0]
+        match this.touched.get(place) {
+            Some(index) => { step.after[index] = id }
+            None => {
+                this.touched.set(place, step.places.length)
+                step.places.push(place)
+                step.before.push(grid.cells[place])
+                step.after.push(id)
+            }
+        }
+        grid.put(place, id)
+    }
+    fn endStroke() {
+        if this.stroke.length == 0 { return }
+        let step = this.stroke[0]
+        this.stroke = []
+        this.push(step)
+    }
+    // Takes the cells of the stroke back, for shapes that change while they are drawn.
+    fn dropStroke() {
+        if this.stroke.length == 0 { return }
+        this.write(this.stroke[0], false)
+        this.stroke = []
+    }
+    private fn write(step: Step, forward: Bool) {
+        let grid = step.grid[0]
+        for i in 0..step.places.length { grid.put(step.places[i], match forward { true => step.after[i], false => step.before[i] }) }
+    }
+    fn fill(layer: Layer, column: Int, row: Int, brush: Brush) {
+        if layer.grids.length == 0 || column < 0 || row < 0 || column >= this.width() || row >= this.height() { return }
+        let cells = layer.grids[0].cells
+        let wide = this.width()
+        let old = cells[row * wide + column]
+        this.endStroke()
+        let step = Step()
+        step.grid = [layer.grids[0]]
+        let seen = empties(cells.length)
+        let waiting = [row * wide + column]
+        seen[waiting[0]] = 1
+        while waiting.length > 0 {
+            let place = waiting.pop()
+            step.places.push(place)
+            let x = place % wide
+            let y = place / wide
+            for side in 0..4 {
+                let nextX = x + match side { 0 => 1, 1 => -1, _ => 0 }
+                let nextY = y + match side { 2 => 1, 3 => -1, _ => 0 }
+                let next = nextY * wide + nextX
+                if nextX < 0 || nextY < 0 || nextX >= wide || nextY >= this.height() || cells[next] != old || seen[next] == 1 { continue }
+                seen[next] = 1
+                waiting.push(next)
+            }
+        }
+        var different = false
+        for place in step.places {
+            let id = brush.at(place % wide - column, place / wide - row)
+            step.before.push(old)
+            step.after.push(id)
+            if id != old { different = true }
+        }
+        if !different { return }
+        this.write(step, true)
+        this.push(step)
+    }
+    fn canUndo() -> Bool { return this.past.length > 0 }
+    fn canRedo() -> Bool { return this.future.length > 0 }
+    fn undo() { this.endStroke(); this.commitNothing(); this.travel(this.past, this.future, false) }
+    fn redo() { this.endStroke(); this.commitNothing(); this.travel(this.future, this.past, true) }
+    private fn commitNothing() { this.open = [] }
+    private fn travel(from: [Step], to: [Step], forward: Bool) {
+        if from.length == 0 { return }
+        let step = from.pop()
+        to.push(step)
+        if step.grid.length > 0 { this.write(step, forward) }
+        else { this.apply(step.states[match forward { true => 1, false => 0 }]) }
+        this.version += 1
+    }
+
+    // Draws the part of a layer that is in view, in pixels of the level.
+    fn draw(layer: Layer, view: Box, alpha: Float) {
+        if layer.grids.length == 0 { return }
+        let grid = layer.grids[0]
+        let wide = this.width()
+        if grid.shown.length == 0 || grid.shown[0].sets != this.sets.length || grid.changed.length > 100000 {
+            let shown = Shown(this.sets.length)
+            for i in 0..this.sets.length {
+                let item = this.sets[i]
+                if item.fast.length == 0 || item.tileWidth != this.tileWidth() || item.tileHeight != this.tileHeight() { continue }
+                var end = item.first + item.fast[0].count
+                for other in this.sets { if other.first > item.first { end = int(min(end, other.first)) } }
+                shown.layers.push(tiles.TileLayer(item.fast[0], wide, this.height()))
+                shown.firsts.push(item.first)
+                shown.ends.push(end)
+            }
+            grid.shown = [shown]
+            grid.changed.clear()
+            let left = collections.copy(grid.cells)
+            for i in 0..shown.layers.length {
+                let first = shown.firsts[i]
+                let end = shown.ends[i]
+                let ids: [Int] = []
+                for place in 0..left.length {
+                    let id = left[place]
+                    if id >= first && id < end { ids.push(id - first + 1); left[place] = 0 } else { ids.push(0) }
+                }
+                shown.layers[i].load(ids)
+            }
+            for place in 0..left.length { if left[place] != 0 { shown.odd.set(place, true) } }
+        }
+        let shown = grid.shown[0]
+        for place in grid.changed { this.show(shown, place, grid.cells[place]) }
+        grid.changed.clear()
+        for item in shown.layers { item.opacity = alpha; item.draw(view) }
+        if shown.odd.size() == 0 { return }
+        let tileWidth = this.tileWidth()
+        let tileHeight = this.tileHeight()
+        for row in int(max(0, floor(view.y / tileHeight)))..int(min(this.height(), ceil((view.y + view.h) / tileHeight) + 1)) {
+            for column in int(max(0, floor(view.x / tileWidth) - 1))..int(min(wide, ceil((view.x + view.w) / tileWidth))) {
+                let place = row * wide + column
+                if shown.odd.contains(place) { this.drawTile(grid.cells[place], float(column * tileWidth), float(row * tileHeight), alpha) }
+            }
+        }
+    }
+    private fn show(shown: Shown, place: Int, id: Int) {
+        let column = place % this.width()
+        let row = place / this.width()
+        var odd = id != 0
+        for i in 0..shown.layers.length {
+            let fits = id >= shown.firsts[i] && id < shown.ends[i]
+            let wanted = match fits { true => id - shown.firsts[i] + 1, false => 0 }
+            if shown.layers[i].at(column, row) != wanted { shown.layers[i].set(column, row, wanted) }
+            if fits { odd = false }
+        }
+        if odd { shown.odd.set(place, true) } else { _ = shown.odd.remove(place) }
+    }
+    // Tiles larger than a cell grow up and to the right.
+    fn drawTile(id: Int, x: Float, y: Float, alpha: Float) {
+        for item in this.setOf(id) { item.draw(bare(id), x, y + this.tileHeight() - item.tileHeight, float(item.tileWidth), float(item.tileHeight), id, alpha); return }
+        if id != 0 { gfx.rectangle(x, y, float(this.tileWidth()), float(this.tileHeight()), gfx.Color(0xc04870, 0.5 * alpha)) }
+    }
+
+    // Layers and things
+    fn addLayer(name: String, things: Bool, at: Int) {
+        let fields = Fields(collections.Map<String, json.Value>())
+        fields.setNumber("id", float(this.nextOf("nextlayerid")))
+        fields.setText("name", name)
+        fields.setText("type", match things { true => "objectgroup", false => "tilelayer" })
+        if things { fields.setText("draworder", "topdown") }
+        fields.setNumber("x", 0)
+        fields.setNumber("y", 0)
+        if !things { fields.setNumber("width", float(this.width())); fields.setNumber("height", float(this.height())) }
+        fields.setNumber("opacity", 1)
+        fields.setYes("visible", true)
+        let layer = Layer(fields)
+        if !things { layer.grids = [Grid(empties(this.width() * this.height()))] }
+        collections.insert(this.layers, at, layer)
+    }
+    private fn nextOf(name: String) -> Int {
+        let next = int(max(1, this.fields.number(name, 1)))
+        this.fields.setNumber(name, float(next + 1))
+        return next
+    }
+    fn addThing(layer: Layer, x: Float, y: Float, width: Float, height: Float, kind: String) -> Fields {
+        let thing = Fields(collections.Map<String, json.Value>())
+        thing.setNumber("id", float(this.nextOf("nextobjectid")))
+        thing.setText("name", "")
+        thing.setText("type", kind)
+        thing.setNumber("x", x)
+        thing.setNumber("y", y)
+        thing.setNumber("width", width)
+        thing.setNumber("height", height)
+        thing.setNumber("rotation", 0)
+        thing.setYes("visible", true)
+        if width == 0 && height == 0 { thing.setYes("point", true) }
+        layer.things.push(thing)
+        return thing
+    }
+    fn addCopy(layer: Layer, thing: Fields, x: Float, y: Float) -> Fields {
+        let fresh = thing.copy()
+        fresh.setNumber("id", float(this.nextOf("nextobjectid")))
+        fresh.setNumber("x", fresh.number("x") + x)
+        fresh.setNumber("y", fresh.number("y") + y)
+        layer.things.push(fresh)
+        return fresh
+    }
+    // The kinds that things of this level have.
+    fn kinds() -> [String] {
+        let found: [String] = []
+        for layer in this.layers { for thing in layer.things { if thing.kind() != "" && !collections.contains(found, thing.kind()) { found.push(thing.kind()) } } }
+        collections.sort(found, fn(a: String, b: String) -> Bool { return strings.compare(a, b) < 0 })
+        return found
+    }
+    fn resize(width: Int, height: Int) {
+        for layer in this.layers {
+            if layer.grids.length == 0 { continue }
+            let fresh = empties(width * height)
+            for row in 0..int(min(height, this.height())) {
+                for column in 0..int(min(width, this.width())) { fresh[row * width + column] = layer.grids[0].cells[row * this.width() + column] }
+            }
+            layer.grids = [Grid(fresh)]
+            layer.fields.setNumber("width", float(width))
+            layer.fields.setNumber("height", float(height))
+        }
+        this.fields.setNumber("width", float(width))
+        this.fields.setNumber("height", float(height))
+    }
+    // The picture must be a file beside the level or below another folder of the project.
+    fn addSet(picture: String, tileWidth: Int, tileHeight: Int) -> core.Result<Int, String> {
+        let shown = pictureOf(picture)?
+        let columns = shown.width / tileWidth
+        let count = columns * (shown.height / tileHeight)
+        if count == 0 { return Err("A tile is larger than ${path.name(picture)}") }
+        var first = 1
+        for item in this.sets { first = int(max(first, item.first + item.count)) }
+        let fields = Fields(collections.Map<String, json.Value>())
+        fields.setNumber("firstgid", float(first))
+        fields.setText("name", strings.replace(path.name(picture), path.extension(picture), ""))
+        fields.setText("image", relative(picture, path.parent(this.file)))
+        fields.setNumber("imagewidth", float(shown.width))
+        fields.setNumber("imageheight", float(shown.height))
+        fields.setNumber("tilewidth", float(tileWidth))
+        fields.setNumber("tileheight", float(tileHeight))
+        fields.setNumber("columns", float(columns))
+        fields.setNumber("tilecount", float(count))
+        fields.setNumber("margin", 0)
+        fields.setNumber("spacing", 0)
+        this.sets.push(loadSet(fields, this.file))
+        return Ok(count)
+    }
+
+    fn text() -> String {
+        let out: [String] = []
+        let writer = Writer(out, this.compact)
+        let map = this.fields.copy()
+        let sets: [json.Value] = []
+        for item in this.sets { sets.push(json.Value.Object(item.fields.map)) }
+        map.set("tilesets", json.Value.Array(sets))
+        map.set("layers", json.Value.Null)
+        writer.object(map, 0, fn(key: String) -> Bool {
+            if key != "layers" { return false }
+            writer.layers(this.layers, this.width(), 1)
+            return true
+        })
+        out.push(this.ending)
+        return strings.join(out, "")
+    }
+}
+
+// Tiles to paint with, as a block.
+class Brush {
+    var width: Int = 1
+    var height: Int = 1
+    var ids: [Int] = [0]
+    fn at(x: Int, y: Int) -> Int {
+        let column = (x % this.width + this.width) % this.width
+        let row = (y % this.height + this.height) % this.height
+        return this.ids[row * this.width + column]
+    }
+    fn flip(across: Bool) {
+        let old = collections.copy(this.ids)
+        for row in 0..this.height {
+            for column in 0..this.width {
+                let from = match across { true => row * this.width + this.width - 1 - column, false => (this.height - 1 - row) * this.width + column }
+                this.ids[row * this.width + column] = match old[from] { 0 => 0, _ => mirrored(old[from], match across { true => FLIP_X, false => FLIP_Y }) }
+            }
+        }
+    }
+}
+
+private fn empties(count: Int) -> [Int] { let cells: [Int] = []; for i in 0..count { cells.push(0) } return cells }
+
+private class Writer {
+    var out: [String]
+    var compact: Bool
+    fn line(depth: Int) { if !this.compact { this.out.push("\n" + strings.repeat(" ", depth)) } }
+    fn key(name: String) { this.out.push(quoted(name)); this.out.push(match this.compact { true => ":", false => ": " }) }
+    // The given function may write the value of a key itself.
+    fn object(fields: Fields, depth: Int, special: fn(String) -> Bool) {
+        this.out.push("{")
+        var first = true
+        for name in fields.map.keys() {
+            if !first { this.out.push(",") }
+            first = false
+            this.line(depth + 1)
+            this.key(name)
+            if special(name) { continue }
+            match fields.map.get(name) { Some(value) => this.value(value, depth + 1), None => {} }
+        }
+        if !first { this.line(depth) }
+        this.out.push("}")
+    }
+    fn value(value: json.Value, depth: Int) {
+        match value {
+            Object(map) => this.object(Fields(map), depth, fn(name: String) -> Bool { return false })
+            Array(items) => {
+                var plain = true
+                for item in items { match item { Object(_) => { plain = false }, Array(_) => { plain = false }, _ => {} } }
+                this.out.push("[")
+                for i in 0..items.length {
+                    if i > 0 { this.out.push(match plain && !this.compact { true => ", ", false => "," }) }
+                    if !plain { this.line(depth + 1) }
+                    this.value(items[i], depth + 1)
+                }
+                if !plain && items.length > 0 { this.line(depth) }
+                this.out.push("]")
+            }
+            _ => this.out.push(match json.stringify(value) { Ok(text) => text, Err(_) => "null" })
+        }
+    }
+    fn layers(layers: [Layer], width: Int, depth: Int) {
+        this.out.push("[")
+        for i in 0..layers.length {
+            if i > 0 { this.out.push(",") }
+            this.line(depth + 1)
+            let layer = layers[i]
+            let fields = layer.fields.copy()
+            if layer.isTiles() { fields.set("data", json.Value.Null) }
+            if layer.isThings() {
+                let things: [json.Value] = []
+                for thing in layer.things { things.push(json.Value.Object(thing.map)) }
+                fields.set("objects", json.Value.Array(things))
+            }
+            this.object(fields, depth + 1, fn(name: String) -> Bool {
+                if name != "data" || !layer.isTiles() { return false }
+                this.cells(layer.grids[0].cells, width, depth + 2)
+                return true
+            })
+        }
+        this.line(depth)
+        this.out.push("]")
+    }
+    // One line for each row of the level, so that changes are easy to compare.
+    private fn cells(cells: [Int], width: Int, depth: Int) {
+        this.out.push("[")
+        let row: [String] = []
+        for i in 0..cells.length {
+            if i % width == 0 { this.line(depth + 1) }
+            row.push(str(cells[i]))
+            if i % width == width - 1 {
+                this.out.push(strings.join(row, ","))
+                if i + 1 < cells.length { this.out.push(",") }
+                row.clear()
+            }
+        }
+        this.line(depth)
+        this.out.push("]")
+    }
+}
+private fn quoted(text: String) -> String { return match json.stringify(json.Value.Text(text)) { Ok(value) => value, Err(_) => "\"\"" } }
+
+// The way from a folder to a file.
+fn relative(file: String, folder: String) -> String {
+    let to = strings.split(strings.replace(file, "\\", "/"), "/")
+    let from = strings.split(strings.replace(folder, "\\", "/"), "/")
+    var same = 0
+    while same < to.length - 1 && same < from.length && to[same] == from[same] { same += 1 }
+    let steps: [String] = []
+    for i in same..from.length { steps.push("..") }
+    for i in same..to.length { steps.push(to[i]) }
+    return strings.join(steps, "/")
+}
+fn pictureOf(file: String) -> core.Result<image.Picture, String> {
+    return image.decode(fs.readBytes(file)?)
+}
+private fn loadSet(fields: Fields, file: String) -> TileSet {
+    let made = TileSet(fields, fields.whole("firstgid", 1))
+    var source = fields
+    var folder = path.parent(file)
+    if fields.has("source") {
+        let other = path.join(folder, fields.text("source"))
+        made.name = path.name(other)
+        if strings.lower(path.extension(other)) == ".tsx" { made.problem = "${path.name(other)} is XML. Save it as JSON (.tsj) to see its tiles." }
+        match fs.readText(other) {
+            Ok(text) => match json.parse(text) { Ok(value) => { source = fieldsOf(value) }, Err(message) => { if made.problem == "" { made.problem = message } } }
+            Err(message) => { made.problem = message }
+        }
+        folder = path.parent(other)
+    }
+    if source.has("name") { made.name = source.text("name") }
+    made.tileWidth = int(max(1, source.number("tilewidth", 1)))
+    made.tileHeight = int(max(1, source.number("tileheight", 1)))
+    made.columns = int(max(1, source.number("columns", 1)))
+    made.count = source.whole("tilecount", 100000)
+    made.margin = source.whole("margin")
+    made.spacing = source.whole("spacing")
+    if made.problem != "" { return made }
+    if source.text("image") == "" { made.problem = "${made.name} has a picture for each tile, which this editor cannot show yet"; return made }
+    match pictureOf(path.join(folder, source.text("image"))) {
+        Ok(picture) => {
+            made.texture = picture.texture()
+            if made.sourceX(made.first + made.columns - 1) + made.tileWidth > picture.width || made.sourceY(made.first + made.count - 1) + made.tileHeight > picture.height {
+                made.texture = 0
+                made.problem = "${source.text("image")} is smaller than the tiles say"
+            } else if made.margin == 0 && made.spacing == 0 && picture.width / made.tileWidth == made.columns { made.fast = [tiles.TileSet(made.texture, made.tileWidth, made.tileHeight)] }
+        }
+        Err(message) => { made.problem = "${source.text("image")}: ${message}" }
+    }
+    return made
+}
+
+fn read(text: String, file: String) -> core.Result<Level, String> {
+    let root = fieldsOf(json.parse(text)?)
+    if root.text("orientation") != "orthogonal" { return Err("Only levels with square tiles can be edited here") }
+    if root.yes("infinite") { return Err("Levels without an end cannot be edited here") }
+    let level = Level(root, file)
+    level.ending = match strings.endsWith(text, "\n") { true => "\n", false => "" }
+    level.compact = !strings.contains(strings.trim(text), "\n")
+    if level.width() < 1 || level.height() < 1 || level.tileWidth() < 1 || level.tileHeight() < 1 || level.width() > 4194304 / level.height() { return Err("The size of the level is not valid") }
+    for value in root.list("tilesets") { level.sets.push(loadSet(fieldsOf(value), file)) }
+    for value in root.list("layers") {
+        let layer = Layer(fieldsOf(value))
+        if layer.kind() == "tilelayer" {
+            let cells: [Int] = []
+            for item in layer.fields.list("data") { cells.push(match json.asInt(item) { Ok(id) => id, Err(_) => 0 }) }
+            if cells.length != level.width() * level.height() { return Err("The cells of the layer ${layer.name()} are compressed or have another size than the level") }
+            layer.fields.set("data", json.Value.Null)
+            layer.grids = [Grid(cells)]
+        }
+        if layer.isThings() {
+            for item in layer.fields.list("objects") { layer.things.push(fieldsOf(item)) }
+            layer.fields.set("objects", json.Value.Null)
+        }
+        level.layers.push(layer)
+    }
+    root.set("tilesets", json.Value.Null)
+    root.set("layers", json.Value.Null)
+    return Ok(level)
+}
+
+// The text of a new level with a layer for tiles and one for things.
+fn fresh(width: Int, height: Int, tile: Int) -> String {
+    let fields = Fields(collections.Map<String, json.Value>())
+    fields.setText("type", "map")
+    fields.setText("version", "1.10")
+    fields.setText("orientation", "orthogonal")
+    fields.setText("renderorder", "right-down")
+    fields.setYes("infinite", false)
+    fields.setNumber("width", float(width))
+    fields.setNumber("height", float(height))
+    fields.setNumber("tilewidth", float(tile))
+    fields.setNumber("tileheight", float(tile))
+    fields.setNumber("nextlayerid", 1)
+    fields.setNumber("nextobjectid", 1)
+    fields.set("tilesets", json.Value.Null)
+    fields.set("layers", json.Value.Null)
+    let level = Level(fields, "")
+    level.addLayer("ground", false, 0)
+    level.addLayer("things", true, 1)
+    return level.text()
+}
+
+private fn sample() -> String {
+    return "{\"type\":\"map\",\"orientation\":\"orthogonal\",\"infinite\":false,\"width\":3,\"height\":2,\"tilewidth\":16,\"tileheight\":16,\"nextobjectid\":5,\"custom\":[1.50,{\"keep\":null}],\"tilesets\":[],\"layers\":[{\"name\":\"a\",\"type\":\"tilelayer\",\"odd\":\"\\u00e9\",\"data\":[0,1,2,3,2147483652,5]},{\"name\":\"b\",\"type\":\"objectgroup\",\"objects\":[{\"id\":4,\"type\":\"door\",\"x\":1.25,\"y\":2,\"polygon\":[{\"x\":0,\"y\":0}]}]}]}"
+}
+private fn sampleLevel() -> Level { return match read(sample(), "/tmp/a.tmj") { Ok(level) => level, Err(message) => Level(fieldsOf(json.Value.Null), message) } }
+
+test "text survives unchanged" {
+    let level = sampleLevel()
+    assert(level.text() == strings.replace(sample(), "\\u00e9", "é"), level.text())
+    level.compact = false
+    let again = match read(level.text(), "/tmp/a.tmj") { Ok(value) => value, Err(_) => level }
+    assert(!again.compact && again.text() == level.text(), "spread over lines")
+}
+test "undo gives the same text back" {
+    let level = sampleLevel()
+    let texts = [level.text()]
+    let layer = level.layers[0]
+    level.paint(layer, 0, 0, 7); level.paint(layer, 1, 0, 8); level.paint(layer, 0, 0, 9); level.endStroke(); texts.push(level.text())
+    level.change(fn() { level.resize(5, 1) }); texts.push(level.text())
+    level.fill(level.layers[0], 4, 0, Brush(1, 1, [6])); texts.push(level.text())
+    level.change(fn() { _ = level.addThing(level.layers[1], 4, 5.5, 0, 0, "lamp") }); texts.push(level.text())
+    level.change(fn() { assert(level.layers[1].things[1].addProperty("glow", "float"), "added") }); texts.push(level.text())
+    level.change(fn() { level.addLayer("top", false, 2) }); texts.push(level.text())
+    level.change(fn() { level.layers.remove(0) }); texts.push(level.text())
+    for i in 1..texts.length { assert(texts[i] != texts[i - 1], "step ${i} changes something") }
+    for i in 1..texts.length { level.undo(); assert(level.text() == texts[texts.length - 1 - i], "undo ${i}") }
+    assert(!level.canUndo(), "all undone")
+    for i in 1..texts.length { level.redo(); assert(level.text() == texts[i], "redo ${i}") }
+}
+test "tiles and paths" {
+    let brush = Brush(2, 1, [3, 4])
+    brush.flip(true)
+    assert(bare(brush.ids[0]) == 4 && flipsX(brush.ids[0]) && !flipsY(brush.ids[0]) && bare(brush.at(-1, 5)) == 3, "flip")
+    assert(relative("/a/b/art/x.png", "/a/b/levels") == "../art/x.png" && relative("/a/x.png", "/a") == "x.png", "paths")
+    assert(match read(fresh(4, 3, 16), "/tmp/n.tmj") { Ok(level) => level.layers.length == 2 && level.layers[0].grids[0].cells.length == 12, Err(_) => false }, "new level")
+    let level = sampleLevel()
+    level.paint(level.layers[0], 0, 0, 9)
+    level.dropStroke()
+    assert(level.layers[0].grids[0].cells[0] == 0 && !level.canUndo(), "dropped")
+}

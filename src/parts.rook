@@ -6,6 +6,7 @@ import game.graphics as gfx
 import game.input as input
 import game.ui as ui
 import game.ui.code as code
+import level
 import look
 import strings
 
@@ -85,7 +86,23 @@ class Sheet {
     var modified: Int = 0
     // The version that the language service has.
     var told: Int = -1
-    fn dirty() -> Bool { return this.document.version != this.stored }
+    // A level that is edited as a picture. Its text follows when someone needs it.
+    var level: [level.Level] = []
+    var written: Int = 0
+    // A picture, which cannot be edited.
+    var image: Int = 0
+    fn dirty() -> Bool {
+        for item in this.level { if item.version != this.written { return true } }
+        return this.document.version != this.stored
+    }
+    fn write() {
+        for item in this.level {
+            if item.version == this.written { continue }
+            this.written = item.version
+            this.document.pause()
+            _ = this.document.replace(code.Place(), this.document.end(), item.text())
+        }
+    }
 }
 struct Picture { var icon: String; var color: Int }
 fn picture(name: String, c: look.Palette) -> Picture {
@@ -93,6 +110,7 @@ fn picture(name: String, c: look.Palette) -> Picture {
     if strings.endsWith(lower, ".rook") { return Picture("code", c.accent) }
     if strings.endsWith(lower, ".rksl") || strings.endsWith(lower, ".glsl") { return Picture("shader", c.picture) }
     if strings.endsWith(lower, ".json") || strings.endsWith(lower, ".cdb") { return Picture("braces", c.data) }
+    if strings.endsWith(lower, ".tmj") { return Picture("level", c.good) }
     for end in [".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif"] { if strings.endsWith(lower, end) { return Picture("picture", c.picture) } }
     for end in [".wav", ".ogg", ".mp3", ".flac"] { if strings.endsWith(lower, end) { return Picture("sound", c.sound) } }
     for end in [".md", ".txt"] { if strings.endsWith(lower, end) { return Picture("text", c.muted) } }
@@ -247,7 +265,7 @@ class FileTree extends Part {
         let row = this.look.row()
         if this.followed != "" { this.reach(this.followed); this.followed = "" }
         if this.hovered { this.scroll -= mouseWheelY() * row * 3 }
-        if this.hovered && pressed("mouse2") { this.ask(mouseY()) }
+        if this.hovered && pressed("mouse3") { this.ask(mouseY()) }
         if this.look.touch {
             if this.hovered && pressed("mouse1") { this.held = mouseY(); this.moved = false; this.clock = 0 }
             this.clock += delta()
@@ -563,6 +581,7 @@ class Palette extends Part {
         this.modal = true
         this.field.skin = [FlatSkin()]
         this.field.changed.connect(fn(value: String) { this.search(value) })
+        this.field.submitted.connect(fn(value: String) { input.claim("enter"); this.use(this.current) })
         this.add(this.field)
     }
     // Whether the letters appear in this order. A name that starts with them comes first.
@@ -635,7 +654,7 @@ class Palette extends Part {
             if !box.contains(mouseX(), mouseY()) { this.close(); return }
             if within && !this.slid { this.use(over); return }
         }
-        if pressed("enter") { this.use(this.current) }
+        if pressed("enter") && !this.field.focused { this.use(this.current) }
     }
     override fn draw() {
         let c = this.look.colors
@@ -682,13 +701,13 @@ class Menu extends Part {
         this.left = x
         this.top = y
         this.visible = true
-        this.waiting = down("mouse1") || down("mouse2")
+        this.waiting = true
     }
     override fn update() {
         if pressed("escape") { this.visible = false; return }
         // The press that opened it does not choose.
-        if this.waiting { if !down("mouse1") && !down("mouse2") { this.waiting = false } return }
-        if !pressed("mouse1") && !pressed("mouse2") { return }
+        if this.waiting { if !down("mouse1") && !down("mouse3") { this.waiting = false } return }
+        if !pressed("mouse1") && !pressed("mouse3") { return }
         this.visible = false
         let box = this.frame()
         let index = int(floor((mouseY() - box.y - 4) / this.row()))
@@ -733,6 +752,7 @@ class Ask extends Part {
         this.focusable = true
         this.field.maxBytes = 1024
         this.field.skin = [FlatSkin()]
+        this.field.submitted.connect(fn(value: String) { input.claim("enter"); this.use(0) })
         this.add(this.field)
     }
     fn open(title: String, text: String, choices: [Choice], danger: Bool = false) {
@@ -777,7 +797,7 @@ class Ask extends Part {
     }
     override fn update() {
         if pressed("escape") { this.visible = false; this.closed.emit(true); return }
-        if pressed("enter") { this.use(0); return }
+        if pressed("enter") && !(this.field.visible && this.field.focused) { this.use(0); return }
         if !pressed("mouse1") { return }
         for i in 0..this.choices.length { if this.boxOf(i).contains(mouseX(), mouseY()) { this.use(i); return } }
     }
@@ -821,6 +841,8 @@ class FindBar extends Part {
         this.document = document
         this.visible = false
         for field in [this.words, this.other] { field.maxBytes = 4096; field.skin = [FlatSkin()]; this.add(field) }
+        this.words.submitted.connect(fn(value: String) { this.collect(); this.go(match input.modifier("shift") { true => -1, false => 1 }) })
+        this.other.submitted.connect(fn(value: String) { this.collect(); this.replace() })
         for name in ["case", "up", "down", "close"] { let tool = Tool(style, name); this.tools.push(tool); this.add(tool) }
         let one = Tool(style, "check", "Replace")
         let all = Tool(style, "check", "All")
@@ -898,9 +920,6 @@ class FindBar extends Part {
     override fn update() {
         this.collect()
         if pressed("escape") { input.claim("escape"); this.close(); return }
-        if !pressed("enter") { return }
-        if this.words.focused { this.go(match down("shift") || down("left shift") || down("right shift") { true => -1, false => 1 }) }
-        if this.other.focused { this.replace() }
     }
     override fn draw() {
         let c = this.look.colors
@@ -930,6 +949,7 @@ class CodePage extends code.CodeArea {
     var found: [code.Place] = []
     var foundLength: Int = 0
     private var still: Float = 0
+    private var typing: String = ""
     private var lastX: Float = 0
     private var lastY: Float = 0
     private var pair: [code.Place] = []
@@ -938,17 +958,22 @@ class CodePage extends code.CodeArea {
     constructor(style: look.Look) { super(code.Document()); this.look = style }
     override fn update() {
         super.update()
-        let control = down("left ctrl") || down("right ctrl") || down("ctrl")
+        let control = input.modifier("ctrl") || input.modifier("gui")
         if this.hovered && control && pressed("mouse1") {
             let place = this.placeAt(mouseX(), mouseY())
             this.document.select(place, place)
             this.jumped.emit(place)
         }
         if mouseX() != this.lastX || mouseY() != this.lastY || !this.hovered || down("mouse1") || mouseWheelY() != 0 {
+            this.typing = ""
             this.lastX = mouseX()
             this.lastY = mouseY()
             this.still = 0
             this.tip = ""
+        } else if this.typing != this.state() {
+            // Keys hide the text until the pointer moves again.
+            if this.typing != "" { this.still = 1; this.tip = "" }
+            this.typing = this.state()
         } else if this.still < 0.4 && !this.look.touch {
             this.still += delta()
             if this.still >= 0.4 && mouseX() > this.x + this.gutter() {
@@ -958,6 +983,7 @@ class CodePage extends code.CodeArea {
             }
         }
     }
+    private fn state() -> String { return "${this.document.version} ${this.document.caret.line} ${this.document.caret.column}" }
     private fn explain(place: code.Place) {
         for mark in this.marks { if mark.line == place.line && place.column >= mark.from && place.column <= mark.to { this.tip = mark.message; return } }
         this.asked.emit(place)

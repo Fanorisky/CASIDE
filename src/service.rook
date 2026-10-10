@@ -166,6 +166,8 @@ class Service {
         this.tell("textDocument/didChange", object([("textDocument", object([("uri", words(uriOf(file))), ("version", json.fromInt(2))])),
             ("contentChanges", json.Value.Array([object([("text", words(text))])]))]))
     }
+    // Looks at every file again, such as after packages were installed.
+    fn again() { for file in this.contents.keys() { this.update(file, this.contents.get(file) ?? "") } }
     fn close(file: String) {
         if !this.contents.contains(file) { return }
         _ = this.contents.remove(file)

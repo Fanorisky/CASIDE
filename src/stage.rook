@@ -1,0 +1,574 @@
+namespace stage
+import collections
+import game
+import game.events as events
+import game.graphics as gfx
+import game.input as input
+import level
+import look
+import parts
+import strings
+
+// An open level with what someone does in it.
+class Desk {
+    var level: level.Level
+    var x: Float = 0
+    var y: Float = 0
+    // Zero shows the whole level at the next frame.
+    var zoom: Float = 0
+    var layer: Int = 0
+    var tool: String = "select"
+    var brush: level.Brush = level.Brush()
+    // The things that are chosen.
+    var chosen: [Int] = []
+    var grid: Bool = true
+    var snap: Bool = true
+    // The kind that new things get.
+    var kind: String = ""
+
+    fn current() -> [level.Layer] { if this.layer >= 0 && this.layer < this.level.layers.length { return [this.level.layers[this.layer]] } return [] }
+    fn things() -> [level.Fields] {
+        let found: [level.Fields] = []
+        for layer in this.current() { for thing in layer.things { if collections.contains(this.chosen, thing.whole("id")) { found.push(thing) } } }
+        return found
+    }
+    fn pick(layer: Int) {
+        this.layer = int(clamp(layer, 0, max(0, this.level.layers.length - 1)))
+        this.chosen = []
+        for item in this.current() {
+            if item.isTiles() && this.tool == "thing" { this.tool = "brush" }
+            if !item.isTiles() && this.tool != "thing" { this.tool = "select" }
+        }
+    }
+    fn erase() {
+        if this.things().length == 0 { return }
+        let gone = this.chosen
+        this.level.change(fn() {
+            for layer in this.current() { layer.things = collections.filter(layer.things, fn(thing: level.Fields) -> Bool { return !collections.contains(gone, thing.whole("id")) }) }
+        })
+        this.chosen = []
+    }
+    fn paste(things: [level.Fields], x: Float, y: Float) {
+        if things.length == 0 { return }
+        var at = this.layer
+        for i in 0..this.level.layers.length { if this.level.layers[at].isThings() { break } at = i }
+        if !this.level.layers[at].isThings() { return }
+        this.layer = at
+        this.chosen = []
+        this.level.change(fn() {
+            for thing in things { this.chosen.push(this.level.addCopy(this.level.layers[this.layer], thing, x, y).whole("id")) }
+        })
+    }
+    fn undo() { this.level.undo(); this.settle() }
+    fn redo() { this.level.redo(); this.settle() }
+    private fn settle() { this.layer = int(clamp(this.layer, 0, max(0, this.level.layers.length - 1))) }
+}
+
+private const HEAD = 34
+private struct Button { var icon: String; var tool: String; var key: String; var name: String; var x: Float }
+private fn zooms() -> [Float] { return [0.0625, 0.125, 0.25, 0.5, 1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24] }
+
+// The size of a thing on the level. Things with a tile stand on their lower edge.
+fn boxOf(thing: level.Fields) -> Box {
+    let x = thing.number("x")
+    let y = thing.number("y")
+    let width = thing.number("width")
+    let height = thing.number("height")
+    if thing.has("gid") { return Box(x, y - height, width, height) }
+    for name in ["polygon", "polyline"] {
+        if !thing.has(name) { continue }
+        var left = 0.0
+        var top = 0.0
+        var right = 0.0
+        var bottom = 0.0
+        for value in thing.list(name) {
+            let point = level.fieldsOf(value)
+            left = min(left, point.number("x")); right = max(right, point.number("x"))
+            top = min(top, point.number("y")); bottom = max(bottom, point.number("y"))
+        }
+        return Box(x + left, y + top, right - left, bottom - top)
+    }
+    return Box(x, y, width, height)
+}
+// The same color for the same kind.
+fn colorOf(kind: String) -> Int {
+    let colors = [0x5aa9e6, 0xe6a04b, 0x7bc86c, 0xd977b8, 0xe0c24f, 0x5fc9c0, 0xe57368, 0xa58be0]
+    var sum = 0
+    for point in strings.codePoints(kind) { sum = (sum * 31 + point) % 1000003 }
+    return colors[sum % colors.length]
+}
+
+class Stage extends parts.Part {
+    var desks: [Desk] = []
+    // Someone wants the text of the file, or the menu for a place.
+    var texted: events.Signal<Bool> = events.Signal<Bool>()
+    var asked: events.Signal<Bool> = events.Signal<Bool>()
+    // Something that a person should know.
+    var told: events.Signal<String> = events.Signal<String>()
+    private var copied: [level.Fields] = []
+    private var lastX: Float = 0
+    private var lastY: Float = 0
+    private var panning: Bool = false
+    // What the pointer does since it went down: "", "paint", "rect", "pick", "move", "size", "mark" or "thing".
+    private var doing: String = ""
+    private var startX: Float = 0
+    private var startY: Float = 0
+    private var moved: Bool = false
+    private var origins: [Vec2] = []
+    private var lastColumn: Int = 0
+    private var lastRow: Int = 0
+
+    constructor(style: look.Look) { super(style); this.focusable = true }
+    override fn holdsPointer() -> Bool { return true }
+    override fn keepsFocus() -> Bool { return true }
+
+    private fn buttons() -> [Button] {
+        var x = this.x + 8
+        let list: [Button] = []
+        for item in [["pointer", "select", "V", "Select and move"], ["brush", "brush", "B", "Paint tiles"], ["frame", "rect", "R", "Fill a rectangle"],
+            ["bucket", "fill", "F", "Fill an area"], ["eraser", "erase", "E", "Erase tiles"], ["pin", "thing", "O", "Place a thing"],
+            ["", "", "", ""], ["grid", "grid", "G", "Show the grid"], ["magnet", "snap", "N", "Align to the grid"]] {
+            if item[0] == "" { x += 12; continue }
+            list.push(Button(item[0], item[1], item[2], item[3], x))
+            x += 30
+        }
+        return list
+    }
+    private fn textBox() -> Box { let wide = this.look.width("Edit as text") + 20; return Box(this.x + this.width - wide - 8, this.y + 4, wide, 26) }
+    private fn area() -> Box { return Box(this.x, this.y + HEAD, this.width, this.height - HEAD) }
+    fn use(tool: String) {
+        for desk in this.desks {
+            if tool == "grid" { desk.grid = !desk.grid; return }
+            if tool == "snap" { desk.snap = !desk.snap; return }
+            desk.tool = tool
+            if tool == "select" { return }
+            let things = tool == "thing"
+            for layer in desk.current() { if things && layer.isThings() || !things && layer.isTiles() { return } }
+            for i in 0..desk.level.layers.length {
+                let layer = desk.level.layers[i]
+                if things && layer.isThings() || !things && layer.isTiles() { desk.pick(i); desk.tool = tool; return }
+            }
+            this.told.emit(match things { true => "Add a layer for things first", false => "Add a layer for tiles first" })
+        }
+    }
+    private fn frameAll(desk: Desk) {
+        let area = this.area()
+        let wide = max(1, desk.level.width() * desk.level.tileWidth())
+        let high = max(1, desk.level.height() * desk.level.tileHeight())
+        desk.zoom = zooms()[0]
+        for zoom in zooms() { if wide * zoom <= area.w - 24 && high * zoom <= area.h - 24 { desk.zoom = zoom } }
+        desk.x = (wide - area.w / desk.zoom) / 2
+        desk.y = (high - area.h / desk.zoom) / 2
+    }
+    fn zoomBy(step: Int, x: Float, y: Float) {
+        for desk in this.desks {
+            var index = 0
+            for i in 0..zooms().length { if zooms()[i] <= desk.zoom { index = i } }
+            let next = zooms()[int(clamp(index + step, 0, zooms().length - 1))]
+            let area = this.area()
+            desk.x += (x - area.x) / desk.zoom - (x - area.x) / next
+            desk.y += (y - area.y) / desk.zoom - (y - area.y) / next
+            desk.zoom = next
+        }
+    }
+    private fn worldX(desk: Desk) -> Float { return desk.x + (mouseX() - this.x) / desk.zoom }
+    private fn worldY(desk: Desk) -> Float { return desk.y + (mouseY() - this.y - HEAD) / desk.zoom }
+    private fn columnOf(desk: Desk) -> Int { return int(floor(this.worldX(desk) / desk.level.tileWidth())) }
+    private fn rowOf(desk: Desk) -> Int { return int(floor(this.worldY(desk) / desk.level.tileHeight())) }
+    private fn snapped(desk: Desk, value: Float, size: Int) -> Float {
+        if !desk.snap || input.modifier("alt") { return floor(value * 4 + 0.5) / 4 }
+        return floor(value / (size / 2.0) + 0.5) * (size / 2.0)
+    }
+    private fn hits(desk: Desk, thing: level.Fields, x: Float, y: Float) -> Bool {
+        if !thing.yes("visible", true) { return false }
+        let box = boxOf(thing)
+        let room = 6 / desk.zoom
+        if box.w == 0 && box.h == 0 { return abs(x - box.x) <= max(room, 5) && abs(y - box.y) <= max(room, 5) }
+        return Box(box.x - room / 2, box.y - room / 2, box.w + room, box.h + room).contains(x, y)
+    }
+    private fn corner(desk: Desk) -> [Box] {
+        let things = desk.things()
+        if things.length != 1 || things[0].has("polygon") || things[0].has("polyline") { return [] }
+        let box = boxOf(things[0])
+        if box.w == 0 && box.h == 0 { return [] }
+        let size = 10 / desk.zoom
+        return [Box(box.x + box.w - size / 2, box.y + box.h - size / 2, size, size)]
+    }
+    private fn stamp(desk: Desk, column: Int, row: Int) {
+        for layer in desk.current() {
+            if desk.tool == "erase" { desk.level.paint(layer, column, row, 0); continue }
+            let brush = desk.brush
+            for y in 0..brush.height { for x in 0..brush.width { desk.level.paint(layer, column + x, row + y, brush.ids[y * brush.width + x]) } }
+        }
+    }
+    private fn pressLeft(desk: Desk) {
+        this.moved = false
+        this.startX = this.worldX(desk)
+        this.startY = this.worldY(desk)
+        let column = this.columnOf(desk)
+        let row = this.rowOf(desk)
+        this.lastColumn = column
+        this.lastRow = row
+        for layer in desk.current() {
+            if desk.tool != "select" && !layer.fields.yes("visible", true) { this.told.emit("The layer ${layer.name()} is hidden"); return }
+        }
+        if desk.tool == "brush" || desk.tool == "erase" {
+            if desk.tool == "brush" && desk.level.sets.length == 0 { this.told.emit("Add a picture with tiles first"); return }
+            this.doing = "paint"
+            this.stamp(desk, column, row)
+        } else if desk.tool == "rect" { this.doing = "rect"; this.lastColumn = column - 1 }
+        else if desk.tool == "fill" { for layer in desk.current() { desk.level.fill(layer, column, row, desk.brush) } }
+        else if desk.tool == "thing" { this.doing = "thing" }
+        else {
+            for box in this.corner(desk) {
+                if box.contains(this.startX, this.startY) { this.doing = "size"; desk.level.begin(); return }
+            }
+            // The front layer with a thing under the pointer wins.
+            for back in 0..desk.level.layers.length {
+                let index = desk.level.layers.length - 1 - back
+                let layer = desk.level.layers[index]
+                if !layer.fields.yes("visible", true) { continue }
+                for under in 0..layer.things.length {
+                    let thing = layer.things[layer.things.length - 1 - under]
+                    if !this.hits(desk, thing, this.startX, this.startY) { continue }
+                    let id = thing.whole("id")
+                    if index != desk.layer { desk.pick(index) }
+                    if input.modifier("shift") {
+                        if collections.contains(desk.chosen, id) { desk.chosen = collections.filter(desk.chosen, fn(old: Int) -> Bool { return old != id }); return }
+                        desk.chosen.push(id)
+                    } else if !collections.contains(desk.chosen, id) { desk.chosen = [id] }
+                    this.doing = "move"
+                    this.origins = []
+                    for item in desk.things() { this.origins.push(Vec2(item.number("x"), item.number("y"))) }
+                    return
+                }
+            }
+            if !input.modifier("shift") { desk.chosen = [] }
+            this.doing = "mark"
+        }
+    }
+    private fn drag(desk: Desk) {
+        let x = this.worldX(desk)
+        let y = this.worldY(desk)
+        let column = this.columnOf(desk)
+        let row = this.rowOf(desk)
+        if abs(x - this.startX) * desk.zoom > 3 || abs(y - this.startY) * desk.zoom > 3 { this.moved = true }
+        if this.doing == "paint" && (column != this.lastColumn || row != this.lastRow) {
+            // Cells between two frames, so that fast lines have no gaps.
+            let steps = int(max(abs(float(column - this.lastColumn)), abs(float(row - this.lastRow))))
+            for i in 1..steps + 1 {
+                this.stamp(desk, this.lastColumn + int(floor((column - this.lastColumn) * 1.0 * i / steps + 0.5)), this.lastRow + int(floor((row - this.lastRow) * 1.0 * i / steps + 0.5)))
+            }
+            this.lastColumn = column
+            this.lastRow = row
+        }
+        if this.doing == "rect" && (column != this.lastColumn || row != this.lastRow) {
+            this.lastColumn = column
+            this.lastRow = row
+            desk.level.dropStroke()
+            let from = Vec2(floor(this.startX / desk.level.tileWidth()), floor(this.startY / desk.level.tileHeight()))
+            let left = int(clamp(min(from.x, column), 0, desk.level.width()))
+            let top = int(clamp(min(from.y, row), 0, desk.level.height()))
+            for layer in desk.current() {
+                for at in top..int(min(max(from.y, row) + 1, desk.level.height())) {
+                    for across in left..int(min(max(from.x, column) + 1, desk.level.width())) { desk.level.paint(layer, across, at, desk.brush.at(across - left, at - top)) }
+                }
+            }
+        }
+        if this.doing == "move" && this.moved {
+            desk.level.begin()
+            let things = desk.things()
+            if things.length == 0 || things.length != this.origins.length { return }
+            let shiftX = this.snapped(desk, this.origins[0].x + x - this.startX, desk.level.tileWidth()) - this.origins[0].x
+            let shiftY = this.snapped(desk, this.origins[0].y + y - this.startY, desk.level.tileHeight()) - this.origins[0].y
+            for i in 0..things.length { things[i].setNumber("x", this.origins[i].x + shiftX); things[i].setNumber("y", this.origins[i].y + shiftY) }
+        }
+        if this.doing == "size" {
+            for thing in desk.things() {
+                let box = boxOf(thing)
+                let right = max(box.x + 1, this.snapped(desk, x, desk.level.tileWidth()))
+                let bottom = max(box.y + 1, this.snapped(desk, y, desk.level.tileHeight()))
+                thing.setNumber("width", right - box.x)
+                thing.setNumber("height", bottom - box.y)
+                if thing.has("gid") { thing.setNumber("y", bottom) }
+            }
+        }
+    }
+    private fn between(desk: Desk) -> Box {
+        let x = this.worldX(desk)
+        let y = this.worldY(desk)
+        return Box(min(x, this.startX), min(y, this.startY), abs(x - this.startX), abs(y - this.startY))
+    }
+    private fn release(desk: Desk) {
+        let doing = this.doing
+        this.doing = ""
+        if doing == "paint" || doing == "rect" { desk.level.endStroke() }
+        if doing == "move" && this.moved || doing == "size" { desk.level.commit() }
+        if doing == "pick" { this.take(desk) }
+        if doing == "mark" && this.moved {
+            let box = this.between(desk)
+            for i in 0..desk.level.layers.length {
+                if desk.chosen.length > 0 { break }
+                if desk.current().length > 0 && desk.current()[0].isThings() && i != desk.layer { continue }
+                for thing in desk.level.layers[i].things {
+                    let other = boxOf(thing)
+                    if !box.overlaps(Box(other.x, other.y, max(other.w, 0.01), max(other.h, 0.01))) { continue }
+                    if i != desk.layer { desk.pick(i) }
+                    desk.chosen.push(thing.whole("id"))
+                }
+            }
+        }
+        if doing == "thing" {
+            let level = desk.level
+            var x = this.snapped(desk, this.startX, level.tileWidth())
+            var y = this.snapped(desk, this.startY, level.tileHeight())
+            var width = 0.0
+            var height = 0.0
+            if this.moved {
+                let endX = this.snapped(desk, this.worldX(desk), level.tileWidth())
+                let endY = this.snapped(desk, this.worldY(desk), level.tileHeight())
+                width = abs(endX - x); height = abs(endY - y)
+                x = min(x, endX); y = min(y, endY)
+            }
+            for layer in desk.current() { level.change(fn() { desk.chosen = [level.addThing(layer, x, y, width, height, desk.kind).whole("id")] }) }
+        }
+    }
+    // The tiles under a rectangle become the brush.
+    private fn take(desk: Desk) {
+        let level = desk.level
+        let box = this.between(desk)
+        let left = int(clamp(floor(box.x / level.tileWidth()), 0, level.width() - 1))
+        let top = int(clamp(floor(box.y / level.tileHeight()), 0, level.height() - 1))
+        let right = int(clamp(floor((box.x + box.w) / level.tileWidth()), 0, level.width() - 1))
+        let bottom = int(clamp(floor((box.y + box.h) / level.tileHeight()), 0, level.height() - 1))
+        for layer in desk.current() {
+            if !layer.isTiles() { return }
+            let ids: [Int] = []
+            for row in top..bottom + 1 { for column in left..right + 1 { ids.push(layer.grids[0].cells[row * level.width() + column]) } }
+            desk.brush.width = right - left + 1
+            desk.brush.height = bottom - top + 1
+            desk.brush.ids = ids
+            if desk.tool == "erase" || desk.tool == "select" { desk.tool = "brush" }
+        }
+    }
+    private fn keys(desk: Desk) {
+        if input.modifier("ctrl") || input.modifier("gui") {
+            if pressed("z") { if input.modifier("shift") { desk.redo() } else { desk.undo() } }
+            if pressed("y") { desk.redo() }
+            if pressed("a") { for layer in desk.current() { desk.chosen = collections.map(layer.things, fn(thing: level.Fields) -> Int { return thing.whole("id") }) } }
+            if pressed("c") || pressed("x") {
+                if desk.things().length > 0 { this.copied = collections.map(desk.things(), fn(thing: level.Fields) -> level.Fields { return thing.copy() }) }
+                if pressed("x") { desk.erase() }
+            }
+            let step = float(desk.level.tileWidth())
+            if pressed("v") { desk.paste(this.copied, step, 0) }
+            if pressed("d") { desk.paste(desk.things(), step, 0) }
+            return
+        }
+        for button in this.buttons() { if pressed(strings.lower(button.key)) { this.use(button.tool) } }
+        if pressed("x") { desk.brush.flip(true) }
+        if pressed("y") { desk.brush.flip(false) }
+        if pressed("home") { this.frameAll(desk) }
+        if pressed("escape") { desk.chosen = []; desk.tool = "select" }
+        if pressed("delete") || pressed("backspace") { desk.erase() }
+        if pressed("pageup") { desk.pick(desk.layer + 1) }
+        if pressed("pagedown") { desk.pick(desk.layer - 1) }
+        var x = 0.0
+        var y = 0.0
+        if pressed("left") { x = -1 }
+        if pressed("right") { x = 1 }
+        if pressed("up") { y = -1 }
+        if pressed("down") { y = 1 }
+        if (x != 0 || y != 0) && desk.things().length > 0 {
+            if input.modifier("shift") { x *= desk.level.tileWidth(); y *= desk.level.tileHeight() }
+            desk.level.change(fn() { for thing in desk.things() { thing.setNumber("x", thing.number("x") + x); thing.setNumber("y", thing.number("y") + y) } })
+        }
+    }
+    override fn update() {
+        for desk in this.desks {
+            if desk.zoom == 0 { this.frameAll(desk) }
+            let area = this.area()
+            let inside = this.hovered && area.contains(mouseX(), mouseY())
+            if this.hovered && pressed("mouse1") {
+                for button in this.buttons() { if Box(button.x, this.y + 4, 26, 26).contains(mouseX(), mouseY()) { this.use(button.tool) } }
+                if this.textBox().contains(mouseX(), mouseY()) { this.texted.emit(true); return }
+            }
+            if inside && mouseWheelY() != 0 { this.zoomBy(match mouseWheelY() > 0 { true => 1, false => -1 }, mouseX(), mouseY()) }
+            let hand = pressed("mouse2") && inside || pressed("mouse1") && inside && down("space")
+            if hand { this.panning = true; this.lastX = mouseX(); this.lastY = mouseY() }
+            if this.panning {
+                desk.x -= (mouseX() - this.lastX) / desk.zoom
+                desk.y -= (mouseY() - this.lastY) / desk.zoom
+                this.lastX = mouseX()
+                this.lastY = mouseY()
+                if !down("mouse2") && !down("mouse1") { this.panning = false }
+            } else if inside && this.doing == "" {
+                if pressed("mouse1") { this.pressLeft(desk) }
+                if pressed("mouse3") {
+                    var onTiles = false
+                    for layer in desk.current() { onTiles = layer.isTiles() }
+                    if onTiles && desk.tool != "select" { this.doing = "pick"; this.startX = this.worldX(desk); this.startY = this.worldY(desk) }
+                    else {
+                        this.pressLeft(desk)
+                        this.doing = ""
+                        this.asked.emit(true)
+                    }
+                }
+            } else if this.doing != "" {
+                this.drag(desk)
+                if !down("mouse1") && !down("mouse3") { this.release(desk) }
+            }
+            if this.focused && this.doing == "" { this.keys(desk) }
+        }
+    }
+    private fn drawThing(desk: Desk, thing: level.Fields, chosen: Bool, alpha: Float) {
+        let box = boxOf(thing)
+        let color = gfx.Color(colorOf(thing.kind()), alpha)
+        let soft = gfx.Color(colorOf(thing.kind()), 0.16 * alpha)
+        let line = 1.5 / desk.zoom
+        if thing.has("gid") { for item in desk.level.setOf(thing.whole("gid")) { item.draw(level.bare(thing.whole("gid")), box.x, box.y, box.w, box.h, thing.whole("gid"), alpha) } }
+        else if thing.has("polygon") || thing.has("polyline") {
+            let points: [Vec2] = []
+            for value in thing.list(match thing.has("polygon") { true => "polygon", false => "polyline" }) {
+                let point = level.fieldsOf(value)
+                points.push(Vec2(box.x + thing.number("x") - box.x + point.number("x"), thing.number("y") + point.number("y")))
+            }
+            if points.length > 1 { gfx.lines(points, line, color, thing.has("polygon")) }
+        } else if box.w == 0 && box.h == 0 {
+            let size = max(3, 5 / desk.zoom)
+            gfx.Path().moveTo(box.x, box.y - size).lineTo(box.x + size, box.y).lineTo(box.x, box.y + size).lineTo(box.x - size, box.y).close().fill(color)
+        } else if thing.yes("ellipse") {
+            gfx.Path().ellipse(box.x + box.w / 2, box.y + box.h / 2, box.w / 2, box.h / 2).fill(soft)
+            gfx.Path().ellipse(box.x + box.w / 2, box.y + box.h / 2, box.w / 2, box.h / 2).stroke(line, color)
+        } else {
+            gfx.rectangle(box.x, box.y, box.w, box.h, soft)
+            look.edge(box.x, box.y, box.w, box.h, line, color)
+        }
+        if chosen {
+            let edge = 3 / desk.zoom + match box.w == 0 && box.h == 0 { true => max(3, 5 / desk.zoom), false => 0.0 }
+            look.edge(box.x - edge, box.y - edge, box.w + edge * 2, box.h + edge * 2, line, gfx.Color(this.look.colors.accent))
+        }
+    }
+    override fn draw() {
+        let c = this.look.colors
+        let area = this.area()
+        for desk in this.desks {
+            if desk.zoom == 0 { this.frameAll(desk) }
+            let level = desk.level
+            look.fill(area.x, area.y, area.w, area.h, c.frame)
+            let shiftX = floor(desk.x * desk.zoom + 0.5) / desk.zoom
+            let shiftY = floor(desk.y * desk.zoom + 0.5) / desk.zoom
+            let wide = level.width() * level.tileWidth()
+            let high = level.height() * level.tileHeight()
+            gfx.push()
+            gfx.clip(area.x, area.y, area.w, area.h)
+            gfx.transform(area.x - shiftX * desk.zoom, area.y - shiftY * desk.zoom, 0, desk.zoom, desk.zoom)
+            look.fill(0, 0, wide, high, c.page)
+            let view = Box(shiftX, shiftY, area.w / desk.zoom, area.h / desk.zoom)
+            for i in 0..level.layers.length {
+                let layer = level.layers[i]
+                if !layer.fields.yes("visible", true) { continue }
+                var alpha = layer.fields.number("opacity", 1)
+                // Layers in front of the current one step back while someone paints below them.
+                if i > desk.layer && desk.tool != "select" { alpha *= 0.35 }
+                level.draw(layer, view, alpha)
+                for thing in layer.things {
+                    if !thing.yes("visible", true) || !boxOf(thing).overlaps(Box(view.x - 40, view.y - 40, view.w + 80, view.h + 80)) && boxOf(thing).w > 0 { continue }
+                    this.drawThing(desk, thing, i == desk.layer && collections.contains(desk.chosen, thing.whole("id")), alpha)
+                }
+            }
+            if desk.grid && level.tileWidth() * desk.zoom >= 8 {
+                let ink = gfx.Color(c.text, 0.09)
+                let thin = 1 / desk.zoom
+                for column in int(max(0, floor(view.x / level.tileWidth())))..int(min(level.width(), ceil((view.x + view.w) / level.tileWidth()))) + 1 {
+                    gfx.rectangle(column * level.tileWidth(), max(0, view.y), thin, min(high, view.y + view.h) - max(0, view.y), ink)
+                }
+                for row in int(max(0, floor(view.y / level.tileHeight())))..int(min(level.height(), ceil((view.y + view.h) / level.tileHeight()))) + 1 {
+                    gfx.rectangle(max(0, view.x), row * level.tileHeight(), min(wide, view.x + view.w) - max(0, view.x), thin, ink)
+                }
+            }
+            look.edge(0, 0, wide, high, 1 / desk.zoom, gfx.Color(c.strong))
+            this.preview(desk)
+            for box in this.corner(desk) {
+                if desk.tool == "select" { gfx.rectangle(box.x, box.y, box.w, box.h, gfx.Color(c.accent)) }
+            }
+            gfx.pop()
+            this.names(desk, area, shiftX, shiftY)
+            gfx.pop()
+            this.head(desk)
+        }
+    }
+    private fn preview(desk: Desk) {
+        let c = this.look.colors
+        let level = desk.level
+        let ink = gfx.Color(c.accent)
+        let line = 1.5 / desk.zoom
+        if this.doing == "mark" || this.doing == "pick" || this.doing == "thing" && this.moved {
+            let box = this.between(desk)
+            gfx.rectangle(box.x, box.y, box.w, box.h, gfx.Color(c.accent, 0.12))
+            look.edge(box.x, box.y, box.w, box.h, line, ink)
+            return
+        }
+        if !this.hovered || !this.area().contains(mouseX(), mouseY()) || this.panning { return }
+        let column = this.columnOf(desk)
+        let row = this.rowOf(desk)
+        if desk.tool == "thing" {
+            let x = this.snapped(desk, this.worldX(desk), level.tileWidth())
+            let y = this.snapped(desk, this.worldY(desk), level.tileHeight())
+            gfx.Path().ellipse(x, y, 5 / desk.zoom, 5 / desk.zoom).stroke(line, ink)
+        } else if desk.tool != "select" && column >= 0 && row >= 0 && column < level.width() && row < level.height() {
+            let block = match desk.tool { "brush" => desk.brush, _ => level_one() }
+            if desk.tool == "brush" && this.doing == "" {
+                for y in 0..block.height { for x in 0..block.width { level.drawTile(block.ids[y * block.width + x], float((column + x) * level.tileWidth()), float((row + y) * level.tileHeight()), 0.7) } }
+            }
+            look.edge(column * level.tileWidth(), row * level.tileHeight(), block.width * level.tileWidth(), block.height * level.tileHeight(), line, ink)
+        }
+    }
+    private fn names(desk: Desk, area: Box, shiftX: Float, shiftY: Float) {
+        for i in 0..desk.level.layers.length {
+            let layer = desk.level.layers[i]
+            if !layer.fields.yes("visible", true) { continue }
+            for thing in layer.things {
+                let chosen = i == desk.layer && collections.contains(desk.chosen, thing.whole("id"))
+                if !thing.yes("visible", true) || !chosen && desk.zoom < 2 { continue }
+                let label = match thing.text("name") { "" => thing.kind(), _ => thing.text("name") }
+                let box = boxOf(thing)
+                let x = area.x + (box.x + box.w / 2 - shiftX) * desk.zoom - this.look.noteWidth(label) / 2
+                let y = area.y + (box.y - shiftY) * desk.zoom - match box.w == 0 && box.h == 0 { true => max(5, 3 * desk.zoom), false => 0.0 } - 21
+                if label == "" || x > area.x + area.w || y > area.y + area.h || x < area.x - 200 || y < area.y - 20 { continue }
+                gfx.roundedRect(floor(x) - 5, floor(y), this.look.noteWidth(label) + 10, 18, 4, gfx.Color(this.look.colors.frame, 0.8))
+                this.look.note(label, x, floor(y), 18, match chosen { true => this.look.colors.accent, false => this.look.colors.text })
+            }
+        }
+    }
+    private fn head(desk: Desk) {
+        let c = this.look.colors
+        look.fill(this.x, this.y, this.width, HEAD, c.page)
+        look.fill(this.x, this.y + HEAD - 1, this.width, 1, c.line)
+        let hint: [Button] = []
+        for button in this.buttons() {
+            let box = Box(button.x, this.y + 4, 26, 26)
+            let lit = desk.tool == button.tool || button.tool == "grid" && desk.grid || button.tool == "snap" && desk.snap
+            let over = this.over(box)
+            if lit { gfx.roundedRect(box.x, box.y, box.w, box.h, 4, gfx.Color(c.chosen)) } else if over { gfx.roundedRect(box.x, box.y, box.w, box.h, 4, gfx.Color(c.hover)) }
+            look.icon(button.icon, box.x + 5, box.y + 5, 16, match lit { true => c.accent, false => c.muted })
+            if over { hint.push(button) }
+        }
+        let box = this.textBox()
+        if this.over(box) { gfx.roundedRect(box.x, box.y, box.w, box.h, 4, gfx.Color(c.hover)) }
+        this.look.write("Edit as text", box.x + 10, box.y, box.h, c.muted)
+        var state = "${int(desk.zoom * 100)}%"
+        let column = this.columnOf(desk)
+        let row = this.rowOf(desk)
+        if this.hovered && column >= 0 && row >= 0 && column < desk.level.width() && row < desk.level.height() { state = "${column}, ${row}    ${state}" }
+        this.look.note(state, box.x - 14 - this.look.noteWidth(state), box.y, box.h, c.faint)
+        for button in hint {
+            let label = "${button.name}  ${button.key}"
+            let wide = this.look.noteWidth(label) + 16
+            gfx.roundedRect(button.x, this.y + HEAD + 2, wide, 24, 5, gfx.Color(c.raised))
+            gfx.outline(button.x, this.y + HEAD + 2, wide, 24, 1, gfx.Color(c.strong), 5)
+            this.look.note(label, button.x + 8, this.y + HEAD + 2, 24, c.text)
+        }
+    }
+}
+private fn level_one() -> level.Brush { return level.Brush() }

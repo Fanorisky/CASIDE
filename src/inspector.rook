@@ -1,0 +1,505 @@
+namespace inspector
+import collections
+import game
+import game.events as events
+import game.graphics as gfx
+import game.input as input
+import game.ui as ui
+import json
+import level
+import look
+import parts
+import path
+import stage
+import strings
+
+private const VALUE = 0
+private const TITLE = 1
+private const LAYER = 2
+private const CHECK = 3
+private const PALETTE = 4
+private const WORDS = 5
+private const LINK = 6
+private const COLOR = 7
+
+// One line of the panel. A value gives false back when it does not accept the text.
+private class Row {
+    var kind: Int
+    var label: String
+    var value: String = ""
+    var set: fn(String) -> Bool = fn(text: String) -> Bool { return false }
+    var tall: Float = 26
+    var on: Bool = false
+    var mark: String = ""
+    var index: Int = -1
+    // What a small button at the end does.
+    var icon: String = ""
+    var press: fn() = fn() {}
+}
+
+// Layers, tiles and properties of the open level.
+class Inspector extends parts.Part {
+    var desks: [stage.Desk] = []
+    var asked: events.Signal<[parts.Hit]> = events.Signal<[parts.Hit]>()
+    // Wants a picture for more tiles, or a name for a property.
+    var pictured: events.Signal<Bool> = events.Signal<Bool>()
+    var named: events.Signal<fn(String)> = events.Signal<fn(String)>()
+    var told: events.Signal<String> = events.Signal<String>()
+    var field: ui.TextInput = ui.TextInput(0, 0, 0, 0)
+    private var rows: [Row] = []
+    private var scroll: Float = 0
+    private var editing: Int = -1
+    private var editingName: String = ""
+    private var editingWhat: String = ""
+    private var editingSet: fn(String) -> Bool = fn(text: String) -> Bool { return false }
+    private var before: String = ""
+    private var set: Int = 0
+    private var fromColumn: Int = -1
+    private var fromRow: Int = 0
+
+    constructor(style: look.Look) {
+        super(style)
+        this.focusable = true
+        this.field.visible = false
+        this.field.maxBytes = 65536
+        this.field.skin = [parts.FlatSkin()]
+        this.field.submitted.connect(fn(value: String) { this.finish() })
+        this.add(this.field)
+    }
+    override fn holdsPointer() -> Bool { return true }
+
+    private fn title(name: String, icon: String = "", press: fn() = fn() {}) {
+        let row = Row(TITLE, name)
+        row.icon = icon
+        row.press = press
+        row.tall = 34
+        this.rows.push(row)
+    }
+    private fn put(label: String, value: String, set: fn(String) -> Bool) -> Row {
+        let row = Row(VALUE, label, value, set)
+        this.rows.push(row)
+        return row
+    }
+    private fn check(label: String, on: Bool, set: fn(Bool)) -> Row {
+        let row = Row(CHECK, label)
+        row.on = on
+        row.set = fn(text: String) -> Bool { set(!on); return true }
+        this.rows.push(row)
+        return row
+    }
+    private fn say(text: String) { let row = Row(WORDS, text); this.rows.push(row) }
+    private fn link(text: String, press: fn()) { let row = Row(LINK, text); row.press = press; this.rows.push(row) }
+
+    // A number for one or more things. It shows nothing when they differ, and "+8" or "*2" counts from the old one.
+    private fn numbers(desk: stage.Desk, label: String, name: String, items: [level.Fields], least: Float = -10000000) {
+        var shown = level.numeral(items[0].number(name))
+        for item in items { if level.numeral(item.number(name)) != shown { shown = "" } }
+        _ = this.put(label, shown, fn(text: String) -> Bool {
+            let clean = strings.trim(text)
+            let sign = match clean { "" => "", _ => substring(clean, 0, 1) }
+            let rest = match sign { "+" => substring(clean, 1, clean.length - 1), "*" => substring(clean, 1, clean.length - 1), _ => clean }
+            match strings.parseFloat(strings.replace(rest, ",", ".")) {
+                Some(value) => {
+                    if value != value || abs(value) > 10000000 { return false }
+                    desk.level.change(fn() {
+                        for item in items { item.setNumber(name, max(least, match sign { "+" => item.number(name) + value, "*" => item.number(name) * value, _ => value })) }
+                    })
+                    return true
+                }
+                None => { return false }
+            }
+        })
+    }
+    private fn sizes(desk: stage.Desk, label: String, name: String) {
+        let level = desk.level
+        _ = this.put(label, str(level.fields.whole(name)), fn(text: String) -> Bool {
+            match strings.parseInt(strings.trim(text)) {
+                Some(value) => {
+                    if value < 1 || value > 4096 { return false }
+                    level.change(fn() {
+                        if name == "width" { level.resize(value, level.height()) } else if name == "height" { level.resize(level.width(), value) }
+                        else { level.fields.setNumber(name, float(value)) }
+                    })
+                    return true
+                }
+                None => { return false }
+            }
+        })
+    }
+    private fn properties(desk: stage.Desk, owner: level.Fields) {
+        this.title("Properties", "plus", fn() {
+            let hits: [parts.Hit] = []
+            for kind in [["Text", "string"], ["Whole number", "int"], ["Number", "float"], ["Yes or no", "bool"], ["Color", "color"]] {
+                hits.push(parts.Hit(kind[0], "", "", fn() {
+                    this.named.emit(fn(name: String) {
+                        let clean = strings.trim(name)
+                        if clean == "" { return }
+                        for old in owner.properties() { if old.text("name") == clean { this.told.emit("There is a property ${clean} already"); return } }
+                        desk.level.change(fn() { _ = owner.addProperty(clean, kind[1]) })
+                    })
+                }))
+            }
+            this.asked.emit(hits)
+        })
+        for property in owner.properties() {
+            let name = property.text("name")
+            let kind = property.text("type")
+            let raw = match property.map.get("value") { Some(value) => value, None => json.Value.Null }
+            var row = Row(WORDS, name)
+            match raw {
+                Boolean(on) => { row = this.check(name, on, fn(value: Bool) { desk.level.change(fn() { property.setYes("value", value) }) }) }
+                Number(lexeme) => {
+                    row = this.put(name, lexeme, fn(text: String) -> Bool {
+                        let clean = strings.replace(strings.trim(text), ",", ".")
+                        if kind == "int" { if match strings.parseInt(clean) { Some(_) => false, None => true } { return false } }
+                        match strings.parseFloat(clean) {
+                            Some(value) => { desk.level.change(fn() { property.set("value", json.Value.Number(match kind { "int" => str(strings.parseInt(clean) ?? 0), _ => numeral(value) })) }); return true }
+                            None => { return false }
+                        }
+                    })
+                }
+                Text(text) => {
+                    row = this.put(name, text, fn(value: String) -> Bool {
+                        if kind == "color" && !isColor(value) { return false }
+                        desk.level.change(fn() { property.setText("value", value) })
+                        return true
+                    })
+                    if kind == "color" { row.kind = COLOR }
+                }
+                _ => { this.say("${name}: ${kind}"); row = this.rows[this.rows.length - 1] }
+            }
+            row.icon = "close"
+            row.press = fn() { desk.level.change(fn() { owner.removeProperty(name) }) }
+        }
+        if owner.properties().length == 0 { this.say("None yet") }
+    }
+    private fn layerMenu(desk: stage.Desk, index: Int) {
+        let level = desk.level
+        let layer = level.layers[index]
+        let move = fn(to: Int) {
+            level.change(fn() { let item = level.layers[index]; level.layers.remove(index); collections.insert(level.layers, to, item) })
+            desk.pick(to)
+        }
+        let hits: [parts.Hit] = []
+        if index < level.layers.length - 1 { hits.push(parts.Hit("Move to the front", "", "", fn() { move(index + 1) })) }
+        if index > 0 { hits.push(parts.Hit("Move to the back", "", "", fn() { move(index - 1) })) }
+        hits.push(parts.Hit("Delete the layer", "", "", fn() { level.change(fn() { level.layers.remove(index) }); desk.pick(int(min(desk.layer, level.layers.length - 1))) }))
+        this.asked.emit(hits)
+    }
+    private fn build(desk: stage.Desk) {
+        this.rows = []
+        let level = desk.level
+        this.title("Layers", "plus", fn() {
+            let add = fn(name: String, things: Bool) { level.change(fn() { level.addLayer(name, things, level.layers.length) }); desk.pick(level.layers.length - 1) }
+            this.asked.emit([parts.Hit("Layer for tiles", "", "", fn() { add("tiles", false) }), parts.Hit("Layer for things", "", "", fn() { add("things", true) })])
+        })
+        for back in 0..level.layers.length {
+            let index = level.layers.length - 1 - back
+            let layer = level.layers[index]
+            let row = Row(LAYER, layer.name())
+            row.index = index
+            row.on = layer.fields.yes("visible", true)
+            row.mark = match layer.isTiles() { true => "grid", false => match layer.isThings() { true => "pin", false => "file" } }
+            row.icon = "more"
+            row.press = fn() { this.layerMenu(desk, index) }
+            this.rows.push(row)
+        }
+        for layer in desk.current() {
+            if layer.isTiles() {
+                this.title("Tiles", "plus", fn() { this.pictured.emit(true) })
+                if level.sets.length == 0 { this.link("Add a picture with tiles…", fn() { this.pictured.emit(true) }) }
+                this.set = int(clamp(this.set, 0, max(0, level.sets.length - 1)))
+                if level.sets.length > 0 {
+                    let chosen = level.sets[this.set]
+                    this.link("${chosen.name}${match level.sets.length { 1 => "", _ => "  ▾" }}", fn() {
+                        let hits: [parts.Hit] = []
+                        for i in 0..level.sets.length { hits.push(parts.Hit(level.sets[i].name, "", "", fn() { this.set = i })) }
+                        if level.sets.length > 1 { this.asked.emit(hits) }
+                    })
+                    if chosen.problem != "" { this.say(chosen.problem) }
+                    else {
+                        let row = Row(PALETTE, "")
+                        let size = this.tileSize(chosen)
+                        row.tall = ceil(1.0 * chosen.count / chosen.columns) * (size * chosen.tileHeight / chosen.tileWidth) + 8
+                        this.rows.push(row)
+                    }
+                }
+            }
+        }
+        let things = desk.things()
+        if things.length > 0 {
+            this.title(match things.length { 1 => "Thing ${things[0].whole("id")}", _ => "${things.length} things" })
+            if things.length == 1 {
+                _ = this.put("Name", things[0].text("name"), fn(text: String) -> Bool { level.change(fn() { things[0].setText("name", text) }); return true })
+            }
+            var kind = things[0].kind()
+            for thing in things { if thing.kind() != kind { kind = "" } }
+            let row = this.put("Kind", kind, fn(text: String) -> Bool {
+                level.change(fn() { for thing in things { thing.setKind(strings.trim(text)) } })
+                desk.kind = strings.trim(text)
+                return true
+            })
+            if level.kinds().length > 0 {
+                row.icon = "down"
+                row.press = fn() {
+                    let hits: [parts.Hit] = []
+                    for name in level.kinds() { hits.push(parts.Hit(name, "", "", fn() { _ = row.set(name) })) }
+                    this.asked.emit(hits)
+                }
+            }
+            this.numbers(desk, "X", "x", things)
+            this.numbers(desk, "Y", "y", things)
+            this.numbers(desk, "Width", "width", things, 0)
+            this.numbers(desk, "Height", "height", things, 0)
+            this.numbers(desk, "Rotation", "rotation", things)
+            var seen = true
+            for thing in things { if !thing.yes("visible", true) { seen = false } }
+            _ = this.check("Visible", seen, fn(value: Bool) { level.change(fn() { for thing in things { thing.setYes("visible", value) } }) })
+            if things.length == 1 { this.properties(desk, things[0]) }
+        } else {
+            for layer in desk.current() {
+                this.title("Layer")
+                _ = this.put("Name", layer.name(), fn(text: String) -> Bool { if strings.trim(text) == "" { return false } level.change(fn() { layer.fields.setText("name", text) }); return true })
+                _ = this.put("Opacity", level_numeral(layer.fields.number("opacity", 1)), fn(text: String) -> Bool {
+                    match strings.parseFloat(strings.replace(strings.trim(text), ",", ".")) {
+                        Some(value) => { if value != value || value < 0 || value > 1 { return false } level.change(fn() { layer.fields.setNumber("opacity", value) }); return true }
+                        None => { return false }
+                    }
+                })
+                this.properties(desk, layer.fields)
+            }
+            this.title("Level")
+            this.sizes(desk, "Columns", "width")
+            this.sizes(desk, "Rows", "height")
+            this.sizes(desk, "Tile width", "tilewidth")
+            this.sizes(desk, "Tile height", "tileheight")
+        }
+    }
+
+    private fn topOf(index: Int) -> Float {
+        var y = this.y + 4 - this.scroll
+        for i in 0..index { y += this.rows[i].tall }
+        return y
+    }
+    private fn valueBox(row: Row, y: Float) -> Box {
+        let left = floor(min(110, this.width * 0.4))
+        return Box(this.x + left, y + 2, this.width - left - 12 - match row.icon { "" => 0.0, _ => 26.0 }, row.tall - 4)
+    }
+    private fn endBox(row: Row, y: Float) -> Box { return Box(this.x + this.width - 34, y + (row.tall - 24) / 2, 24, 24) }
+    private fn tileSize(set: level.TileSet) -> Float {
+        let fits = (this.width - 28) / set.columns
+        return max(12, min(floor(fits), set.tileWidth * 3))
+    }
+    private fn edit(index: Int) {
+        let row = this.rows[index]
+        this.editing = index
+        this.editingName = row.label
+        this.editingSet = row.set
+        this.before = row.value
+        this.field.value = row.value
+        this.field.visible = true
+        this.focusField()
+    }
+    var focus: fn(ui.Control) = fn(control: ui.Control) {}
+    private fn focusField() { let focus = this.focus; focus(this.field); this.field.selectAll() }
+    // Keeps what was typed. A text that does not fit is dropped.
+    fn finish() {
+        if this.editing < 0 { return }
+        this.editing = -1
+        this.field.visible = false
+        if this.field.value == this.before { return }
+        let set = this.editingSet
+        if !set(this.field.value) { this.told.emit("${this.editingName} does not accept ${match this.field.value { "" => "an empty text", _ => this.field.value }}") }
+    }
+    private var step: Int = 0
+    fn busy() -> Bool { return this.editing >= 0 || this.fromColumn >= 0 }
+    private fn next(step: Int) {
+        let old = this.editing
+        this.finish()
+        for desk in this.desks { this.build(desk) }
+        for i in 1..this.rows.length {
+            let index = (old + i * step + this.rows.length * 2) % this.rows.length
+            if this.rows[index].kind == VALUE || this.rows[index].kind == COLOR { this.edit(index); return }
+        }
+    }
+    override fn update() {
+        for desk in this.desks {
+            if this.editing >= 0 {
+                if pressed("escape") { input.claim("escape"); this.editing = -1; this.field.visible = false }
+                else if this.step != 0 { let step = this.step; this.step = 0; this.next(step) }
+                // The field takes the letters of this frame first.
+                else if pressed("tab") { input.claim("tab"); this.step = match input.modifier("shift") { true => -1, false => 1 } }
+                else if !this.field.focused { this.finish() }
+            }
+            this.build(desk)
+            var whole = 12.0
+            for row in this.rows { whole += row.tall }
+            if this.hovered { this.scroll -= mouseWheelY() * 60 }
+            this.scroll = clamp(this.scroll, 0, max(0, whole - this.height))
+            if this.editing >= this.rows.length { this.finish() }
+            if this.editing >= 0 {
+                let box = this.valueBox(this.rows[this.editing], this.topOf(this.editing))
+                this.field.place(box.x + 4, box.y, box.w - 8, box.h)
+            }
+            this.point(desk)
+        }
+        if this.desks.length == 0 { this.editing = -1; this.field.visible = false }
+    }
+    private fn point(desk: stage.Desk) {
+        if this.fromColumn >= 0 { this.choose(desk); return }
+        if !this.hovered || !pressed("mouse1") && !pressed("mouse3") { return }
+        var y = this.y + 4 - this.scroll
+        for i in 0..this.rows.length {
+            let row = this.rows[i]
+            let area = Box(this.x, y, this.width, row.tall)
+            if !area.contains(mouseX(), mouseY()) { y += row.tall; continue }
+            if i == this.editing { return }
+            this.finish()
+            if row.kind == LAYER && pressed("mouse3") { desk.pick(row.index); this.layerMenu(desk, row.index); return }
+            if !pressed("mouse1") { return }
+            if row.icon != "" && this.endBox(row, y).contains(mouseX(), mouseY()) { let press = row.press; press(); return }
+            if row.kind == VALUE || row.kind == COLOR { this.edit(i) }
+            if row.kind == CHECK { let set = row.set; _ = set("") }
+            if row.kind == LINK { let press = row.press; press() }
+            if row.kind == LAYER {
+                if mouseX() < this.x + 34 { desk.level.change(fn() { desk.level.layers[row.index].fields.setYes("visible", !row.on) }) } else { desk.pick(row.index) }
+            }
+            if row.kind == PALETTE {
+                let set = desk.level.sets[this.set]
+                let size = this.tileSize(set)
+                this.fromColumn = int(floor((mouseX() - this.x - 14) / size))
+                this.fromRow = int(floor((mouseY() - y) / (size * set.tileHeight / set.tileWidth)))
+                if this.fromColumn < 0 || this.fromColumn >= set.columns { this.fromColumn = -1 } else { this.choose(desk) }
+            }
+            return
+        }
+    }
+    // A drag over the picture makes a brush of several tiles.
+    private fn choose(desk: stage.Desk) {
+        let set = desk.level.sets[this.set]
+        let size = this.tileSize(set)
+        for i in 0..this.rows.length {
+            if this.rows[i].kind != PALETTE { continue }
+            let rows = (set.count + set.columns - 1) / set.columns
+            let column = int(clamp(floor((mouseX() - this.x - 14) / size), 0, set.columns - 1))
+            let row = int(clamp(floor((mouseY() - this.topOf(i)) / (size * set.tileHeight / set.tileWidth)), 0, rows - 1))
+            let left = int(min(column, this.fromColumn))
+            let top = int(min(row, this.fromRow))
+            let wide = int(abs(float(column - this.fromColumn))) + 1
+            let high = int(abs(float(row - this.fromRow))) + 1
+            let ids: [Int] = []
+            for y in top..top + high { for x in left..left + wide { let tile = y * set.columns + x; ids.push(match tile < set.count { true => set.first + tile, false => 0 }) } }
+            desk.brush = level.Brush(wide, high, ids)
+        }
+        if desk.tool != "rect" && desk.tool != "fill" { desk.tool = "brush" }
+        if !down("mouse1") { this.fromColumn = -1 }
+    }
+
+    override fn draw() {
+        let c = this.look.colors
+        look.fill(this.x, this.y, this.width, this.height, c.side)
+        look.fill(this.x, this.y, 1, this.height, c.line)
+        gfx.push()
+        gfx.clip(this.x, this.y, this.width, this.height)
+        for desk in this.desks {
+            var y = floor(this.y + 4 - this.scroll)
+            for i in 0..this.rows.length {
+                let row = this.rows[i]
+                if y + row.tall > this.y && y < this.y + this.height && row.index < desk.level.layers.length { this.paint(desk, row, i, y) }
+                y += row.tall
+            }
+            var whole = 12.0
+            for row in this.rows { whole += row.tall }
+            if whole > this.height {
+                let length = max(16, this.height * this.height / whole)
+                gfx.roundedRect(this.x + this.width - 6, this.y + this.scroll / (whole - this.height) * (this.height - length), 4, length, 2, gfx.Color(c.strong))
+            }
+        }
+        gfx.pop()
+    }
+    private fn paint(desk: stage.Desk, row: Row, index: Int, y: Float) {
+        let c = this.look.colors
+        let area = Box(this.x + 1, y, this.width - 1, row.tall)
+        let over = this.over(area)
+        if row.kind == TITLE {
+            if index > 0 { look.fill(area.x, y + 3, area.w, 1, c.line) }
+            this.look.note(row.label, this.x + 14, y + 4, row.tall - 4, c.muted)
+        } else if row.kind == LAYER {
+            if row.index == desk.layer { look.fill(area.x, y, area.w, row.tall, c.chosen) } else if over { look.fill(area.x, y, area.w, row.tall, c.hover) }
+            look.icon(match row.on { true => "eye", false => "eye off" }, this.x + 12, y + 5, 16, match row.on { true => c.muted, false => c.faint })
+            look.icon(row.mark, this.x + 38, y + 6, 14, c.faint)
+            this.look.write(this.look.cut(row.label, this.width - 100), this.x + 60, y, row.tall, match row.on { true => c.text, false => c.faint })
+        } else if row.kind == WORDS { this.look.note(cutNote(this.look, row.label, this.width - 28), this.x + 14, y, row.tall, c.faint) }
+        else if row.kind == LINK {
+            if over { gfx.roundedRect(this.x + 8, y + 1, this.width - 20, row.tall - 2, 4, gfx.Color(c.hover)) }
+            this.look.write(this.look.cut(row.label, this.width - 40), this.x + 14, y, row.tall, c.text)
+        } else if row.kind == PALETTE { this.paintTiles(desk, y) }
+        else {
+            this.look.note(cutNote(this.look, row.label, min(110, this.width * 0.4) - 20), this.x + 14, y, row.tall, c.muted)
+            let box = this.valueBox(row, y)
+            if row.kind == CHECK {
+                gfx.roundedRect(box.x, y + 5, 16, 16, 3, gfx.Color(match row.on { true => c.accent, false => c.page }))
+                gfx.outline(box.x, y + 5, 16, 16, 1, gfx.Color(match row.on { true => c.accent, false => c.strong }), 3)
+                if row.on { look.icon("check", box.x + 1, y + 6, 14, c.frame) }
+            } else {
+                gfx.roundedRect(box.x, box.y, box.w, box.h, 4, gfx.Color(c.page))
+                let active = this.editing == index
+                gfx.outline(box.x, box.y, box.w, box.h, 1, gfx.Color(match active { true => c.accent, false => match this.over(box) { true => c.strong, false => c.line } }), 4)
+                var left = box.x + 8
+                if row.kind == COLOR && isColor(row.value) && !active {
+                    let shade = tint(row.value)
+                    gfx.roundedRect(left, box.y + 4, 14, box.h - 8, 3, shade)
+                    left += 20
+                }
+                if !active { this.look.write(this.look.cut(row.value, box.x + box.w - left - 6), left, box.y, box.h, c.text) }
+            }
+        }
+        if row.icon != "" {
+            let box = this.endBox(row, y)
+            let near = this.over(box)
+            if near { gfx.roundedRect(box.x, box.y, box.w, box.h, 4, gfx.Color(c.press)) }
+            if near || row.kind == TITLE || over { look.icon(row.icon, box.x + 5, box.y + 5, 14, match near { true => c.text, false => c.muted }) }
+        }
+    }
+    private fn paintTiles(desk: stage.Desk, y: Float) {
+        let c = this.look.colors
+        let set = desk.level.sets[this.set]
+        let size = this.tileSize(set)
+        let tall = size * set.tileHeight / set.tileWidth
+        let left = this.x + 14
+        let rows = (set.count + set.columns - 1) / set.columns
+        look.fill(left, y, size * set.columns, tall * rows, c.page)
+        for i in 0..set.count {
+            let top = y + i / set.columns * tall
+            if top + tall < this.y || top > this.y + this.height { continue }
+            set.draw(set.first + i, left + i % set.columns * size, top, size, tall)
+        }
+        for i in 1..set.columns { gfx.rectangle(left + i * size, y, 1, tall * rows, gfx.Color(c.side, 0.5)) }
+        for i in 1..rows { gfx.rectangle(left, y + i * tall, size * set.columns, 1, gfx.Color(c.side, 0.5)) }
+        for id in desk.brush.ids {
+            let tile = level.bare(id) - set.first
+            if tile < 0 || tile >= set.count { continue }
+            gfx.outline(left + tile % set.columns * size, y + tile / set.columns * tall, size, tall, 2, gfx.Color(c.accent), 2)
+        }
+    }
+}
+private fn level_numeral(value: Float) -> String { return numeral(value) }
+private fn numeral(value: Float) -> String { return level.numeral(value) }
+private fn cutNote(style: look.Look, value: String, room: Float) -> String {
+    if style.noteWidth(value) <= room { return value }
+    var length = value.length
+    while length > 0 && style.noteWidth(substring(value, 0, length) + "…") > room { length -= 1 }
+    return substring(value, 0, length) + "…"
+}
+// Colors are #RRGGBB or #AARRGGBB.
+private fn isColor(text: String) -> Bool {
+    if !strings.startsWith(text, "#") || text.length != 7 && text.length != 9 { return false }
+    for i in 1..text.length { if !strings.contains("0123456789abcdef", strings.lower(substring(text, i, 1))) { return false } }
+    return true
+}
+private fn tint(text: String) -> gfx.Color {
+    var value = 0
+    let digits = strings.lower(substring(text, text.length - 6, 6))
+    for i in 0..6 { value = value * 16 + (strings.indexOf("0123456789abcdef", substring(digits, i, 1)) ?? 0) }
+    return gfx.Color(value)
+}

@@ -3,10 +3,12 @@ import concurrent.futures
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+import zlib
 
 rook, repo = sys.argv[1], Path(__file__).resolve().parent.parent
 MAIN = 'import io\nfn main() {\n    print("hello")\n    io.readLine()\n}\n'
@@ -22,13 +24,21 @@ class Window:
         self.environment = dict(os.environ, XDG_DATA_HOME=str(self.data), CASIDE_ROOK=rook, CASIDE_SIZE="laptop")
 
     def play(self, *steps, frames=60):
-        """Steps are texts for frames of their own, with an empty frame between them, or numbers of frames to wait."""
-        lines, at = ["0"], 6
+        """Steps are texts for frames of their own, with an empty frame between them, or numbers of frames to wait. After HOLD, buttons stay
+        down from one step to the next."""
+        lines, at, held = ["0"], 6, False
         for step in steps:
+            if step == "HOLD":
+                held = True
+                continue
             if isinstance(step, int):
                 at += step
                 continue
-            lines += [f"{at} {step}", f"{at + 1}"]
+            lines.append(f"{at} {step}")
+            if held and "mouse1" in step:
+                at += 2
+                continue
+            lines.append(f"{at + 1}" + (" " + step if step.startswith("mouse=") and "mouse1" not in step else ""))
             at += 3
         replay = self.data.parent / "keys.input"
         replay.write_text("\n".join(lines) + "\n")
@@ -64,14 +74,14 @@ def makes_files(w):
 
 def asks_before_deleting(w):
     row = "mouse=90,104"
-    w.play(f"{row} mouse2", "mouse=130,234", "mouse=130,234 mouse1", "escape")
+    w.play(f"{row} mouse3", "mouse=130,234", "mouse=130,234 mouse1", "escape")
     assert w.main.exists()
-    w.play(f"{row} mouse2", "mouse=130,234", "mouse=130,234 mouse1", "enter")
+    w.play(f"{row} mouse3", "mouse=130,234", "mouse=130,234 mouse1", "enter")
     assert not w.main.exists() and w.session()["count"] == 0
 
 
 def renames(w):
-    w.play("text=//", "mouse=90,104 mouse2", "mouse=130,206", "mouse=130,206 mouse1", "ctrl a", "text=start.rook", "enter", "ctrl s")
+    w.play("text=//", "mouse=90,104 mouse3", "mouse=130,206", "mouse=130,206 mouse1", "ctrl a", "text=start.rook", "enter", "ctrl s")
     assert not w.main.exists() and Path(w.project, "src/start.rook").read_text() == "//" + MAIN
 
 
@@ -122,6 +132,105 @@ def jumps(w):
     assert w.session()["line_0"] == 3, w.session()
 
 
+def png(width, height):
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = b"".join(b"\0" + b"\x50\x90\xc0" * width for _ in range(height))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) +
+            chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def level(w, *steps):
+    """Opens a level of 40 by 23 tiles of 16 pixels, which shows at one and a half its size, and gives back what is saved."""
+    assets = w.project / "assets"
+    assets.mkdir()
+    (assets / "tiles.png").write_bytes(png(128, 32))
+    file = assets / "one.tmj"
+    layer = {"id": 1, "name": "ground", "type": "tilelayer", "width": 40, "height": 23, "x": 0, "y": 0, "opacity": 1, "visible": True,
+             "data": [0] * 920, "ours": {"keep": [1, None]}}
+    things = {"id": 2, "name": "things", "type": "objectgroup", "x": 0, "y": 0, "opacity": 1, "visible": True, "objects": [
+        {"id": 1, "name": "", "type": "lamp", "x": 32, "y": 32, "width": 0, "height": 0, "rotation": 0, "visible": True, "point": True}]}
+    tiles = {"firstgid": 1, "name": "tiles", "image": "tiles.png", "imagewidth": 128, "imageheight": 32, "tilewidth": 16, "tileheight": 16,
+             "columns": 8, "tilecount": 16, "margin": 0, "spacing": 0}
+    old = {"type": "map", "orientation": "orthogonal", "infinite": False, "width": 40, "height": 23, "tilewidth": 16, "tileheight": 16,
+           "nextlayerid": 3, "nextobjectid": 2, "tilesets": [tiles], "layers": [layer, things]}
+    file.write_text(json.dumps(old))
+    done = w.play("ctrl p", "text=one.tmj", "enter", 5, *steps, "ctrl s", 5)
+    new = json.loads(file.read_text())
+    assert new["layers"][0]["ours"] == {"keep": [1, None]} if new["layers"][0]["name"] == "ground" else True
+    return old, new
+
+
+def at(x, y):
+    """Where a point of the level is in the window."""
+    left = 249 + (1807 - 249 - 280 - 960) / 2
+    top = 36 + 34 + 26 + 34 + (910 - 24 - 36 - 34 - 26 - 34 - 552) / 2
+    return f"mouse={round(left + x * 1.5)},{round(top + y * 1.5)}"
+
+
+def drag(*points, button=1):
+    steps = [at(*points[0])] + [f"{at(*point)} mouse{button}" for point in points] + [at(*points[-1])]
+    return [step for step in steps]
+
+
+def paints(w):
+    old, new = level(w, "mouse=1660,290", "mouse=1660,290 mouse1", "HOLD", *drag((8, 8), (72, 8)))
+    data = new["layers"][0]["data"]
+    tile = data[0]
+    assert tile > 0 and data[:6] == [tile] * 5 + [0] and sum(map(bool, data)) == 5, data[:50]
+    assert new["layers"][1] == old["layers"][1] and new["tilesets"] == old["tilesets"]
+
+
+def fills_and_undoes(w):
+    _, new = level(w, "mouse=1660,290", "mouse=1660,290 mouse1", "f", *drag((100, 100)), "ctrl z", "ctrl shift z", "e", *drag((24, 24)))
+    data = new["layers"][0]["data"]
+    assert data.count(0) == 1 and data[41] == 0, data.count(0)
+
+
+def places_things(w):
+    _, new = level(w, "o", *drag((160, 96)), "HOLD", *drag((200, 104), (264, 136)))
+    things = new["layers"][1]["objects"]
+    assert [(t["id"], t["x"], t["y"], t["width"], t["height"]) for t in things[1:]] == [(2, 160, 96, 0, 0), (3, 200, 104, 64, 32)], things
+    assert things[1]["point"] is True and new["nextobjectid"] == 4
+
+
+def moves_and_edits_things(w):
+    _, new = level(w, "HOLD", *drag((32, 32), (48, 40), (64, 48)), 3, "right", "mouse=1700,233", "mouse=1700,233 mouse1", "ctrl a", "text=exit", "tab",
+                   "ctrl a", "text=door", "enter", 3, "shift down", 3)
+    thing = new["layers"][1]["objects"][0]
+    assert (thing["x"], thing["y"]) == (65, 64), thing
+    assert (thing["name"], thing["type"]) == ("exit", "door"), thing
+
+
+def makes_levels(w):
+    (w.project / "tiles.png").write_bytes(png(32, 16))
+    w.play("ctrl shift p", "text=new%20level", "enter", 3, "text=cave enter", 5, "ctrl s", 4)
+    made = [json.loads(file.read_text()) for file in w.project.rglob("cave.tmj")]
+    assert made and made[0]["type"] == "map" and len(made[0]["layers"][0]["data"]) == made[0]["width"] * made[0]["height"], made
+
+
+def switches_to_text(w):
+    """A change on the picture shows in the text, and a change of the text on the picture."""
+    _, new = level(w, "o", *drag((160, 96)), "ctrl e", 5, "ctrl home", "ctrl e", 5, *drag((200, 104)))
+    assert [(t["x"], t["y"]) for t in new["layers"][1]["objects"]] == [(32, 32), (160, 96), (200, 104)], new["layers"][1]
+
+
+def keeps_unsaved_levels(w):
+    old, _ = level(w)
+    w.play("ctrl p", "text=one.tmj", "enter", 5, "o", *drag((160, 96)), 70)
+    file = w.project / "assets/one.tmj"
+    assert len(json.loads(file.read_text())["layers"][1]["objects"]) == 1
+    w.play(10, "ctrl s", 5)
+    assert len(json.loads(file.read_text())["layers"][1]["objects"]) == 2
+
+
+def types_fast(w):
+    """Letters and Enter in the same frame."""
+    w.play("ctrl shift p", "text=new%20file", "enter", 3, "text=made enter", 4, "text=ab enter", "text=c", "ctrl s", 4)
+    made = [file.read_text() for file in w.project.rglob("made.rook")]
+    assert made == ["ab\nc"], (made, list(w.project.rglob("*")))
+
+
 def run(test):
     with tempfile.TemporaryDirectory() as folder:
         try:
@@ -131,7 +240,7 @@ def run(test):
 
 
 tests = [saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors,
-         stops_programs, completes, formats, jumps]
+         stops_programs, completes, formats, jumps, paints, fills_and_undoes, places_things, moves_and_edits_things, types_fast, makes_levels, switches_to_text, keeps_unsaved_levels]
 wanted = sys.argv[2:]
 with concurrent.futures.ThreadPoolExecutor(4) as pool:
     failures = [text for text in pool.map(run, [t for t in tests if not wanted or t.__name__ in wanted]) if text]

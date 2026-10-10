@@ -68,6 +68,14 @@ private fn put(font: fonts.Font, value: String, x: Float, y: Float, height: Floa
 
 fn fill(x: Float, y: Float, w: Float, h: Float, color: Int) { gfx.rectangle(x, y, w, h, gfx.Color(color)) }
 
+// The border of a box of any size.
+fn edge(x: Float, y: Float, w: Float, h: Float, line: Float, color: gfx.Color) {
+    gfx.rectangle(x, y, w + line, line, color)
+    gfx.rectangle(x, y + h, w + line, line, color)
+    gfx.rectangle(x, y + line, line, max(0, h - line), color)
+    gfx.rectangle(x + w, y + line, line, max(0, h - line), color)
+}
+
 // Pictures on a grid of 16, drawn with lines of the same weight.
 fn icon(name: String, x: Float, y: Float, size: Float, color: Int) {
     let s = size / 16
@@ -121,6 +129,29 @@ fn icon(name: String, x: Float, y: Float, size: Float, color: Int) {
     } else if name == "warning" {
         p.moveTo(8, 2.4).lineTo(14.2, 13.2).lineTo(1.8, 13.2).close().moveTo(8, 6.4).lineTo(8, 9.8).stroke(weight, ink)
         gfx.Path().ellipse(8, 11.4, 0.8, 0.8).fill(ink)
+    } else if name == "pointer" {
+        p.moveTo(4, 2.4).lineTo(4, 12.4).lineTo(6.8, 9.8).lineTo(8.6, 13.6).lineTo(10.4, 12.8).lineTo(8.7, 9.2).lineTo(12.3, 9).close().stroke(weight, ink)
+    } else if name == "brush" {
+        p.moveTo(13.4, 2.6).lineTo(7.4, 8.6).moveTo(6, 8.4).curveTo(3.6, 8.6, 4.4, 11.6).curveTo(3.9, 12.6, 2.4, 12.8).curveTo(7.4, 14.2, 7.8, 10.4).lineTo(6, 8.4).stroke(weight, ink)
+    } else if name == "frame" { p.rectangle(2.6, 3.6, 10.8, 8.8, 0.6).stroke(weight, ink) }
+    else if name == "bucket" {
+        p.moveTo(7, 2.6).lineTo(12.6, 8.2).lineTo(7.4, 13.2).lineTo(2.4, 8).close().moveTo(2.8, 8.2).lineTo(12.2, 8.2).stroke(weight, ink)
+        gfx.Path().ellipse(13.4, 12, 1.1, 1.5).fill(ink)
+    } else if name == "eraser" {
+        p.moveTo(9.4, 2.8).lineTo(13.4, 6.8).lineTo(7, 13.2).lineTo(5, 13.2).lineTo(2.4, 10.4).lineTo(2.4, 9.8).close().moveTo(6, 6.2).lineTo(10, 10.2).moveTo(7, 13.2).lineTo(13.4, 13.2).stroke(weight, ink)
+    } else if name == "pin" {
+        p.moveTo(8, 13.8).lineTo(4.6, 9).curveTo(2.4, 5.4, 5, 2.4).curveTo(8, 1, 11, 2.4).curveTo(13.6, 5.4, 11.4, 9).close().stroke(weight, ink)
+        gfx.Path().ellipse(8, 6.2, 1.6, 1.6).fill(ink)
+    } else if name == "grid" { p.rectangle(2.6, 2.6, 10.8, 10.8, 0.6).moveTo(6.2, 2.6).lineTo(6.2, 13.4).moveTo(9.8, 2.6).lineTo(9.8, 13.4).moveTo(2.6, 6.2).lineTo(13.4, 6.2).moveTo(2.6, 9.8).lineTo(13.4, 9.8).stroke(1, ink) }
+    else if name == "magnet" {
+        p.moveTo(3, 2.6).lineTo(3, 8.6).curveTo(3.2, 13.4, 8, 13.4).curveTo(12.8, 13.4, 13, 8.6).lineTo(13, 2.6).lineTo(10, 2.6).lineTo(10, 8.4).curveTo(9.8, 10.4, 8, 10.4).curveTo(6.2, 10.4, 6, 8.4).lineTo(6, 2.6).close()
+        p.moveTo(3, 5.2).lineTo(6, 5.2).moveTo(10, 5.2).lineTo(13, 5.2).stroke(weight, ink)
+    } else if name == "eye" { p.moveTo(1.8, 8).curveTo(8, 1, 14.2, 8).curveTo(8, 15, 1.8, 8).stroke(weight, ink); gfx.Path().ellipse(8, 8, 1.8, 1.8).fill(ink) }
+    else if name == "eye off" { p.moveTo(1.8, 7).curveTo(8, 12.4, 14.2, 7).moveTo(4, 9.4).lineTo(2.8, 11.2).moveTo(8, 10.2).lineTo(8, 12.4).moveTo(12, 9.4).lineTo(13.2, 11.2).stroke(weight, ink) }
+    else if name == "trash" {
+        p.moveTo(2.8, 4.4).lineTo(13.2, 4.4).moveTo(6, 4.2).lineTo(6, 2.6).lineTo(10, 2.6).lineTo(10, 4.2).moveTo(4, 4.6).lineTo(4.6, 13.4).lineTo(11.4, 13.4).lineTo(12, 4.6).stroke(weight, ink)
+    } else if name == "level" {
+        p.rectangle(2.4, 2.4, 11.2, 11.2, 1.2).moveTo(2.6, 9.4).lineTo(6.4, 9.4).lineTo(6.4, 6.4).lineTo(10, 6.4).lineTo(10, 10.6).lineTo(13.4, 10.6).stroke(weight, ink)
     } else if name == "check" { p.moveTo(3.2, 8.4).lineTo(6.6, 11.6).lineTo(12.8, 4.8).stroke(1.5, ink) }
     else { assert(false, "unknown icon ${name}") }
     gfx.pop()
