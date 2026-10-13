@@ -1,0 +1,269 @@
+namespace debug
+// A program that stops where someone wants to look.
+import collections
+import game
+import game.events as events
+import game.graphics as gfx
+import game.ui as ui
+import json
+import look
+import parts
+import path
+import service
+import strings
+
+class Frame { var name: String; var file: String; var line: Int; var column: Int }
+class Value {
+    var name: String
+    var kind: String
+    var text: String
+    // How to ask for what it holds, or 0.
+    var id: Int
+    var way: String = ""
+    var depth: Int = 0
+    var open: Bool = false
+    var total: Int = 0
+    var asked: Bool = false
+    var inside: [Value] = []
+    var fresh: Bool = false
+}
+// A breakpoint. The text finds its line again after changes.
+class Stop {
+    var line: Int
+    var text: String = ""
+    // The program has no code there or below.
+    var idle: Bool = false
+}
+
+private class Question { var id: Int; var done: fn([Value], Int) }
+
+class Session {
+    var runner: service.Runner
+    var on: Bool = false
+    var paused: Bool = false
+    var reason: String = ""
+    var message: String = ""
+    var frames: [Frame] = []
+    var frame: Int = 0
+    var values: [Value] = []
+    var stops: collections.Map<String, [Stop]> = collections.Map<String, [Stop]>()
+    // The program stopped, or someone chose another function.
+    var stood: events.Signal<Frame> = events.Signal<Frame>()
+    // The program knows better lines for the breakpoints of a file.
+    var landed: events.Signal<String> = events.Signal<String>()
+    private var asked: [(String, Bool)] = []
+    private var folder: String = ""
+    private var questions: [Question] = []
+    // What was open and what it was before the last step.
+    private var opened: collections.Set<String> = collections.Set<String>()
+    private var before: collections.Map<String, String> = collections.Map<String, String>()
+    private var place: String = ""
+
+    constructor(runner: service.Runner) {
+        this.runner = runner
+        runner.told.connect(fn(event: json.Value) { this.hear(event) })
+    }
+    fn begin(folder: String) { this.end(); this.asked = []; this.on = true; this.folder = folder }
+    fn end() { this.on = false; this.leave(); this.place = ""; this.before.clear() }
+    private fn leave() {
+        this.paused = false
+        this.reason = ""
+        this.message = ""
+        this.frames = []
+        this.frame = 0
+        this.values = []
+        this.questions = []
+    }
+    private fn hear(event: json.Value) {
+        if !this.on { return }
+        match service.textAt(event, "event") {
+            "running" => this.leave()
+            "paused" => {
+                if service.textAt(event, "reason") == "start" {
+                    this.runner.say("only ${this.folder}")
+                    for file in this.stops.keys() { this.send(file) }
+                    this.runner.say("c")
+                    return
+                }
+                this.leave()
+                this.paused = true
+                this.reason = service.textAt(event, "reason")
+                this.message = service.textAt(event, "message")
+                for item in service.listOf(service.at(event, "stack")) {
+                    this.frames.push(Frame(service.textAt(item, "name"), service.textAt(item, "file"), service.intAt(item, "line") - 1, int(max(0, service.intAt(item, "column") - 1))))
+                }
+                var first = 0
+                // A mistake inside of a library shows the own line that led to it.
+                for i in 0..this.frames.length { if this.own(this.frames[i]) { first = i; break } }
+                this.choose(first)
+            }
+            "lines" => this.land(event)
+            "vars" => this.answer(event)
+            "open" => this.answer(event)
+            _ => {}
+        }
+    }
+    fn own(frame: Frame) -> Bool { return strings.startsWith(frame.file, this.folder + "/") }
+    private fn answer(event: json.Value) {
+        if this.questions.length == 0 { return }
+        let question = this.questions[0]
+        this.questions.remove(0)
+        let list: [Value] = []
+        for item in service.listOf(service.at(event, "items")) {
+            list.push(Value(service.textAt(item, "name"), service.textAt(item, "type"), strings.replace(service.textAt(item, "value"), "\n", " "), service.intAt(item, "id")))
+        }
+        let done = question.done
+        done(list, service.intAt(event, "total"))
+    }
+    private fn land(event: json.Value) {
+        if this.asked.length == 0 { return }
+        let asked = this.asked[0]
+        this.asked.remove(0)
+        for other in this.asked { if other.0 == asked.0 { return } }
+        let stops = this.stops.get(asked.0) ?? []
+        let lines = service.listOf(service.at(event, "lines"))
+        if !asked.1 || lines.length != stops.length { return }
+        for i in 0..stops.length {
+            let line = match json.asInt(lines[i]) { Ok(value) => value, Err(_) => 0 }
+            stops[i].idle = line == 0
+            if line > 0 { stops[i].line = line - 1 }
+        }
+        this.landed.emit(asked.0)
+    }
+    // Lines can only move when the program and the file are the same.
+    fn send(file: String, same: Bool = true) {
+        if !this.on { return }
+        let lines: [String] = []
+        for stop in this.stops.get(file) ?? [] { lines.push("${stop.line + 1}") }
+        this.asked.push((file, same))
+        this.runner.say("lines ${match lines.length { 0 => "-", _ => strings.join(lines, ",") }} ${file}")
+    }
+    fn choose(index: Int) {
+        if index >= this.frames.length { return }
+        this.frame = index
+        let frame = this.frames[index]
+        let place = "${frame.file} ${frame.name}"
+        if place != this.place { this.before.clear() }
+        this.place = place
+        this.questions.push(Question(0, fn(list: [Value], total: Int) {
+            this.values = list
+            for value in list { value.way = value.name; this.settle(value) }
+        }))
+        this.runner.say("vars ${index}")
+        this.stood.emit(frame)
+    }
+    private fn settle(value: Value) {
+        match this.before.get(value.way) { Some(old) => { value.fresh = old != value.text }, None => {} }
+        this.before.set(value.way, value.text)
+        if value.id != 0 && this.opened.contains(value.way) { value.open = true; this.load(value, fn(on: Bool) {}) }
+    }
+    // Asks for the next hundred things in a value.
+    fn load(value: Value, done: fn(Bool)) {
+        if value.asked { return }
+        value.asked = true
+        this.questions.push(Question(value.id, fn(list: [Value], total: Int) {
+            value.asked = false
+            value.total = total
+            for item in list {
+                item.way = "${value.way}/${item.name}"
+                item.depth = value.depth + 1
+                value.inside.push(item)
+                this.settle(item)
+            }
+            done(true)
+        }))
+        this.runner.say("open ${value.id} ${value.inside.length}")
+    }
+    fn toggle(value: Value) {
+        if value.id == 0 { return }
+        value.open = !value.open
+        if value.open { this.opened.add(value.way) } else { _ = this.opened.remove(value.way) }
+        if value.open && value.inside.length == 0 { this.load(value, fn(on: Bool) {}) }
+    }
+    // Finds what names such as `this.speed` stand for.
+    fn find(names: [String], done: fn(Value)) { this.search(this.values, names, 0, done) }
+    private fn search(list: [Value], names: [String], at: Int, done: fn(Value)) {
+        for value in list {
+            if value.name != names[at] { continue }
+            if at == names.length - 1 { done(value); return }
+            if value.id == 0 { return }
+            if value.inside.length > 0 { this.search(value.inside, names, at + 1, done) }
+            else { this.load(value, fn(on: Bool) { this.search(value.inside, names, at + 1, done) }) }
+            return
+        }
+    }
+    fn resume(command: String) { if this.on && this.paused { this.runner.say(command); this.paused = false } }
+    fn pause() { if this.on && !this.paused { this.runner.say("pause") } }
+}
+
+// The functions that called each other, the newest first.
+class Calls extends parts.Rows {
+    var session: Session
+    constructor(style: look.Look, session: Session) { super(style); this.session = session }
+    protected override fn count() -> Int { return this.session.frames.length }
+    protected override fn use(index: Int) { this.session.choose(index) }
+    protected override fn paint(index: Int, box: Box) {
+        let c = this.look.colors
+        let frame = this.session.frames[index]
+        let current = index == this.session.frame
+        if current { look.fill(box.x, box.y, box.w, box.h, c.chosen) }
+        else if this.over(box) { look.fill(box.x, box.y, box.w, box.h, c.hover) }
+        let own = this.session.own(frame)
+        let place = "${path.name(frame.file)}:${frame.line + 1}"
+        let wide = this.look.noteWidth(place)
+        this.look.write(this.look.cut(strings.replace(frame.name, "::", "."), box.w - wide - 44), box.x + 14, box.y, box.h, match own { true => c.text, false => c.muted })
+        this.look.note(place, box.x + box.w - wide - 14, box.y, box.h, c.faint)
+    }
+}
+
+// What the variables hold. Rows open when they hold more.
+class Values extends parts.Rows {
+    var session: Session
+    private var rows: [Value] = []
+    // Rows that load more, with the value that has more.
+    private var rests: [Bool] = []
+    constructor(style: look.Look, session: Session) { super(style); this.session = session }
+    private fn collect(list: [Value]) {
+        for value in list {
+            this.rows.push(value)
+            this.rests.push(false)
+            if !value.open { continue }
+            this.collect(value.inside)
+            if value.inside.length < value.total { this.rows.push(value); this.rests.push(true) }
+        }
+    }
+    override fn update() {
+        this.rows.clear()
+        this.rests.clear()
+        this.collect(this.session.values)
+        super.update()
+    }
+    protected override fn count() -> Int { return this.rows.length }
+    protected override fn use(index: Int) {
+        if this.rests[index] { this.session.load(this.rows[index], fn(on: Bool) {}) } else { this.session.toggle(this.rows[index]) }
+    }
+    protected override fn paint(index: Int, box: Box) {
+        let c = this.look.colors
+        let value = this.rows[index]
+        if this.over(box) { look.fill(box.x, box.y, box.w, box.h, c.hover) }
+        let depth = value.depth + match this.rests[index] { true => 1, false => 0 }
+        let x = box.x + 10 + depth * 16
+        for level in 0..depth { look.fill(box.x + 17 + level * 16, box.y, 1, box.h, c.line) }
+        if this.rests[index] { this.look.write("${value.total - value.inside.length} more…", x + 18, box.y, box.h, c.accent); return }
+        if value.id != 0 { look.icon(match value.open { true => "down", false => "right" }, x, floor(box.y + (box.h - 14) / 2), 14, c.muted) }
+        let font = this.look.mono[0]
+        let top = floor(box.y + (box.h - font.height("M", 0)) / 2 + 0.5)
+        font.draw(value.name, x + 18, top, gfx.Color(c.code[5]))
+        let after = max(x + 18 + font.width(value.name) + 16, box.x + 190)
+        let kind = this.look.cut(value.kind, 180)
+        let wide = this.look.noteWidth(kind)
+        let letters = int(max(4, (box.x + box.w - after - wide - 40) / max(1, font.width("0"))))
+        var text = value.text
+        if text.length > letters { text = substring(text, 0, letters - 1) + "…" }
+        var color = c.text
+        if strings.startsWith(text, "\"") { color = c.code[2] } else if value.id == 0 { color = c.code[3] }
+        if value.fresh { gfx.roundedRect(after - 4, box.y + 2, font.width(text) + 8, box.h - 4, 3, gfx.Color(c.warning, 0.22)) }
+        font.draw(text, after, top, gfx.Color(color))
+        this.look.note(kind, box.x + box.w - wide - 16, box.y, box.h, c.faint)
+    }
+}

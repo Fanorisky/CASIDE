@@ -231,16 +231,108 @@ def types_fast(w):
     assert made == ["ab\nc"], (made, list(w.project.rglob("*")))
 
 
+def stop_at(line):
+    """A click beside the number of a line."""
+    y = 109 + (line - 1) * 25
+    return f"mouse=265,{y} mouse1"
+
+
+def stops(w):
+    return [int(line.split("\t")[0]) + 1 for line in w.session()["stops"].splitlines()]
+
+
+COUNTING = """import fs
+class Hero { var life: Int = 9; var bag: [String] = ["key"] }
+fn hurt(hero: Hero, by: Int) -> Int {
+    hero.life -= by
+    return hero.life
+}
+fn main() {
+    let hero = Hero()
+    for i in 0..5 {
+        hurt(hero, 1)
+        _ = fs.writeText("life", "${hero.life}")
+    }
+    _ = fs.writeText("over", "")
+}
+"""
+
+
+def stops_at_breakpoints(w):
+    w.main.write_text(COUNTING)
+    w.play(stop_at(11), "ctrl f5", 300, "f5", 100, "f5", 100)
+    assert Path(w.project, "life").read_text() == "7" and not Path(w.project, "over").exists()
+    assert stops(w) == [11] and w.session()["line_0"] == 10
+    # The breakpoint is still there in the next session. Without it, the program ends.
+    w.play("ctrl f5", 300, stop_at(11), "f5", 100)
+    assert stops(w) == [] and Path(w.project, "over").exists()
+
+
+def steps(w):
+    w.main.write_text(COUNTING)
+    w.play(stop_at(10), "ctrl f5", 300, "f11", 100)
+    assert w.session()["line_0"] == 3
+    w.play("ctrl f5", 300, "f11", 100, "f10", 100, "shift f11", 40)
+    # Nothing is left to do in the line of the call.
+    assert w.session()["line_0"] == 10
+    # The caller in the list of functions.
+    w.play("ctrl f5", 300, "f11", 100, "mouse=400,764", "mouse=400,764 mouse1", 10)
+    assert w.session()["line_0"] == 9
+
+
+def moves_breakpoints(w):
+    w.main.write_text(COUNTING)
+    w.play(stop_at(5), stop_at(10), "ctrl home", "down", "down", "enter", "enter", 5)
+    assert stops(w) == [7, 12], stops(w)
+    w.play("ctrl z", 5, "ctrl z", 5)
+    assert stops(w) == [5, 10], stops(w)
+    w.play("ctrl home", "down", "down", "shift down", "shift down", "delete", 5, stop_at(8), 5, "ctrl s")
+    assert stops(w) == [3], (stops(w), w.main.read_text())
+
+
+def shows_failures(w):
+    w.main.write_text("fn pick(list: [Int], at: Int) -> Int {\n    return list[at]\n}\nfn main() {\n    pick([1, 2], 7)\n}\n")
+    w.play("ctrl f5", 250)
+    assert w.session()["line_0"] == 1
+
+
+def pauses_programs(w):
+    w.main.write_text("fn main() {\n    var turns = 0\n    while turns >= 0 {\n        turns += 1\n    }\n}\n")
+    w.play("ctrl f5", 300, "f6", 60)
+    assert w.session()["line_0"] in (2, 3), w.session()
+    w.play("ctrl f5", 300, "f9", 60, "shift f5", 10)
+
+
+def debugs_new_code(w):
+    """A saved change reaches the program, and its breakpoints stay with their lines."""
+    w.environment["SDL_VIDEODRIVER"] = "dummy"
+    w.main.write_text("""import fs
+import game
+class Demo extends App {
+    var turns: Int = 0
+    override fn update(dt: Float) {
+        this.turns += 1
+        _ = fs.writeText("old", "${this.turns}")
+    }
+}
+fn main() { run(Demo(), 64, 48, "demo", 1) }
+""")
+    w.play("ctrl f5", 400, "down", "down", "down", "down", "down", "end", "enter", "text=_%20=%20fs.writeText(%22new%22,%20%22%22)", 5, "ctrl s", 500,
+           stop_at(8), 120, frames=200)
+    assert Path(w.project, "new").exists() and Path(w.project, "old").exists()
+    assert w.session()["line_0"] == 7 and stops(w) == [8], w.session()
+
+
 def run(test):
     with tempfile.TemporaryDirectory() as folder:
         try:
             test(Window(folder))
         except (AssertionError, subprocess.TimeoutExpired) as error:
-            return f"{test.__name__}: {error!r}"[:600]
+            return f"{test.__name__}:{error.__traceback__.tb_next.tb_lineno}: {error!r}"[:600]
 
 
-tests = [saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors,
-         stops_programs, completes, formats, jumps, paints, fills_and_undoes, places_things, moves_and_edits_things, types_fast, makes_levels, switches_to_text, keeps_unsaved_levels]
+tests = [saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
+         pauses_programs, debugs_new_code, stops_programs, completes, formats, jumps, paints, fills_and_undoes, places_things, moves_and_edits_things, types_fast, makes_levels, switches_to_text, keeps_unsaved_levels]
 wanted = sys.argv[2:]
 with concurrent.futures.ThreadPoolExecutor(4) as pool:
     failures = [text for text in pool.map(run, [t for t in tests if not wanted or t.__name__ in wanted]) if text]

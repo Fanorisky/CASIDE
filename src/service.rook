@@ -23,12 +23,12 @@ class Item {
 class Spot { var file: String; var line: Int; var column: Int }
 class Name { var name: String; var owner: String; var line: Int; var column: Int }
 
-private fn at(value: json.Value, key: String) -> json.Value {
+fn at(value: json.Value, key: String) -> json.Value {
     return match value { Object(fields) => fields.get(key) ?? json.Value.Null, _ => json.Value.Null }
 }
-private fn textAt(value: json.Value, key: String) -> String { return match at(value, key) { Text(text) => text, _ => "" } }
-private fn intAt(value: json.Value, key: String) -> Int { return match json.asInt(at(value, key)) { Ok(number) => number, Err(_) => 0 } }
-private fn listOf(value: json.Value) -> [json.Value] { return match value { Array(items) => items, _ => [] } }
+fn textAt(value: json.Value, key: String) -> String { return match at(value, key) { Text(text) => text, _ => "" } }
+fn intAt(value: json.Value, key: String) -> Int { return match json.asInt(at(value, key)) { Ok(number) => number, Err(_) => 0 } }
+fn listOf(value: json.Value) -> [json.Value] { return match value { Array(items) => items, _ => [] } }
 private fn object(pairs: [(String, json.Value)]) -> json.Value {
     let fields = collections.Map<String, json.Value>()
     for pair in pairs { fields.set(pair.0, pair.1) }
@@ -293,6 +293,8 @@ class Service {
 class Runner {
     var lines: events.Signal<(String, Bool)> = events.Signal<(String, Bool)>()
     var ended: events.Signal<Int> = events.Signal<Int>()
+    // What `rook debug --json` says. These lines are not shown.
+    var told: events.Signal<json.Value> = events.Signal<json.Value>()
     private var program: [process.Process] = []
     private var left: Bytes = __rook_bytes_from_raw_string("")
     private var leftErrors: Bytes = __rook_bytes_from_raw_string("")
@@ -310,13 +312,20 @@ class Runner {
         this.left = __rook_bytes_from_raw_string("")
         this.leftErrors = __rook_bytes_from_raw_string("")
     }
+    fn say(command: String) { for program in this.program { match bytes.encodeUtf8(command + "\n") { Ok(data) => { _ = program.write(data) }, Err(_) => {} } } }
     // Sends the finished lines and returns the rest.
     private fn split(data: Bytes, all: Bool, wrong: Bool) -> Bytes {
         var end = data.length
         if !all { while end > 0 && bytes.get(data, end - 1) != 10 { end -= 1 } }
         if end == 0 { return data }
         let text = match bytes.decodeUtf8(bytes.slice(data, 0, end)) { Ok(value) => value, Err(_) => "(output that is not text)\n" }
-        for line in strings.lines(text) { this.lines.emit((clean(line), wrong)) }
+        let separator = match strings.fromCodePoints([30]) { Ok(value) => value, Err(_) => "" }
+        for line in strings.lines(text) {
+            let pieces = strings.split(line, separator)
+            if !wrong || pieces.length == 1 { this.lines.emit((clean(line), wrong)); continue }
+            if pieces[0] != "" { this.lines.emit((clean(pieces[0]), wrong)) }
+            match json.parse(pieces[1]) { Ok(value) => this.told.emit(value), Err(_) => {} }
+        }
         return bytes.slice(data, end, data.length - end)
     }
     fn poll() {

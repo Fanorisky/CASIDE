@@ -1,6 +1,7 @@
 import core
 import collections
 import crypto
+import debug
 import bytes
 import encoding
 import disk
@@ -47,6 +48,11 @@ class Shell extends App {
 
     private var service: service.Service = service.Service()
     private var runner: service.Runner = service.Runner()
+    private var session: debug.Session
+    private var calls: debug.Calls
+    private var values: debug.Values
+    private var callsEdge: parts.Edge
+    private var callsWidth: Float = 360
     private var problems: collections.Map<String, [service.Problem]> = collections.Map<String, [service.Problem]>()
     private var scanner: disk.Scanner = disk.Scanner("")
     private var files: [String] = []
@@ -95,6 +101,11 @@ class Shell extends App {
     private var menu: parts.Tool
     private var play: parts.Tool
     private var stop: parts.Tool
+    private var bug: parts.Tool
+    private var onward: parts.Tool
+    private var over: parts.Tool
+    private var into: parts.Tool
+    private var out: parts.Tool
     private var more: parts.Tool
     private var panelTool: parts.Tool
     private var add: parts.Tool
@@ -109,7 +120,7 @@ class Shell extends App {
         this.tabs = parts.FileTabs(style)
         this.trail = parts.Trail(style)
         this.finder = parts.Finder(style, "Search files and commands")
-        this.pages = parts.PageTabs(style, ["Problems", "Output", "Search"])
+        this.pages = parts.PageTabs(style, ["Problems", "Output", "Search", "Debug"])
         this.notes = parts.NoteList(style, "")
         this.output = parts.Output(style)
         this.results = parts.NoteList(style, "")
@@ -125,6 +136,21 @@ class Shell extends App {
         this.menu = parts.Tool(style, "left panel")
         this.play = parts.Tool(style, "play", "Run", 0)
         this.stop = parts.Tool(style, "stop")
+        this.bug = parts.Tool(style, "bug", "Debug")
+        this.onward = parts.Tool(style, "play")
+        this.over = parts.Tool(style, "over")
+        this.into = parts.Tool(style, "into")
+        this.out = parts.Tool(style, "out")
+        this.session = debug.Session(this.runner)
+        this.calls = debug.Calls(style, this.session)
+        this.values = debug.Values(style, this.session)
+        this.callsEdge = parts.Edge(style, true)
+        this.play.hint = "Run (F5)"
+        this.stop.hint = "Stop (Shift F5)"
+        this.bug.hint = "Debug (Ctrl F5)"
+        this.over.hint = "Next line (F10)"
+        this.into.hint = "Into the function (F11)"
+        this.out.hint = "Out of the function (Shift F11)"
         this.more = parts.Tool(style, "more")
         this.panelTool = parts.Tool(style, "bottom panel")
         this.add = parts.Tool(style, "plus")
@@ -195,6 +221,8 @@ class Shell extends App {
         if !disk.isFolder(folder) { this.say("The folder ${folder} does not exist", true); return }
         this.keep()
         this.runner.stop()
+        this.session.end()
+        this.session.stops.clear()
         this.project = folder
         this.sheets = []
         this.current = 0
@@ -398,6 +426,8 @@ class Shell extends App {
             Ok(modified) => {
                 sheet.modified = modified
                 sheet.stored = sheet.document.version
+                this.settle(sheet)
+                if this.session.stops.contains(sheet.path) { this.session.send(sheet.path, false) }
                 for other in this.sheets { if other.path != sheet.path { other.told = -1 } }
                 this.stale = true
                 return true
@@ -478,9 +508,11 @@ class Shell extends App {
                 this.service.close(sheet.path)
                 _ = this.problems.remove(sheet.path)
                 let old = sheet.path
+                let kept = this.session.stops.get(old) ?? []
                 sheet.path = file + substring(sheet.path, entry.path.length, sheet.path.length - entry.path.length)
                 sheet.name = path.name(sheet.path)
                 match this.desks.get(old) { Some(desk) => { this.desks.set(sheet.path, desk); desk.level.file = sheet.path }, None => {} }
+                if kept.length > 0 { _ = this.session.stops.remove(old); this.session.stops.set(sheet.path, kept) }
                 sheet.told = -1
                 sheet.document.language = code.languageOf(sheet.path)
                 sheet.document.repaint()
@@ -620,17 +652,104 @@ class Shell extends App {
     }
 
     // Running
-    private fn start() {
+    private fn start(watched: Bool = false) {
         if system.mobile() { this.say("Running needs the compiler, which phones do not have yet", true); return }
         if this.project == "" { return }
         this.storeAll()
         this.output.wipe()
         this.page(1)
-        this.output.write("$ rook run --watch", this.look.colors.faint)
-        match this.runner.start(this.tool(), ["run", "--watch"], this.project) {
-            Ok(_) => { this.missing = this.lacks() }
+        let words = match watched { true => ["debug", "--json", "--watch"], false => ["run", "--watch"] }
+        this.output.write("$ rook ${words[0]} --watch", this.look.colors.faint)
+        this.session.end()
+        match this.runner.start(this.tool(), words, this.project) {
+            Ok(_) => { this.missing = this.lacks(); if watched { this.session.begin(this.project) } }
             Err(message) => this.output.write(message, this.look.colors.error)
         }
+    }
+
+    // Debugging
+    private fn go() { if this.session.paused { this.step("c") } else if this.session.on { this.say("The program runs already. Shift F5 stops it.") } else { this.start() } }
+    private fn step(command: String) { this.session.resume(command) }
+    private fn hold() { if this.session.paused { this.step("c") } else { this.session.pause() } }
+    private fn toggleStop(line: Int) {
+        for sheet in this.here() {
+            if !strings.endsWith(sheet.path, ".rook") { this.say("Programs only stop in Rook files"); return }
+            this.settle(sheet)
+            let before = this.session.stops.get(sheet.path) ?? []
+            let after = collections.filter(before, fn(stop: debug.Stop) -> Bool { return stop.line != line })
+            if after.length == before.length {
+                after.push(debug.Stop(line, strings.trim(sheet.document.line(line))))
+                if this.runner.running() && !this.session.on { this.say("Start with Debug (Ctrl F5) to stop at breakpoints") }
+            }
+            if after.length == 0 { _ = this.session.stops.remove(sheet.path) } else { this.session.stops.set(sheet.path, after) }
+            this.session.send(sheet.path, !sheet.dirty())
+        }
+    }
+    // Moves the breakpoints with their lines after a change.
+    private fn settle(sheet: parts.Sheet) {
+        let document = sheet.document
+        if sheet.marked == document.version { return }
+        let more = match sheet.marked < 0 { true => 0, false => document.lineCount() - sheet.markedLines }
+        let from = document.caret.line - max(more, 0)
+        sheet.marked = document.version
+        sheet.markedLines = document.lineCount()
+        let used = collections.Set<Int>()
+        let kept: [debug.Stop] = []
+        for stop in this.session.stops.get(sheet.path) ?? [] {
+            let last = document.lineCount() - 1
+            if more != 0 && stop.text != "" {
+                let moved = int(clamp(stop.line + more, 0, last))
+                let still = int(min(stop.line, last))
+                let places = match stop.line > from { true => [moved, still], false => [still, moved] }
+                for away in 1..400 { for place in [still - away, still + away] { if place >= 0 && place <= last { places.push(place) } } }
+                var found = places[0]
+                for place in places { if strings.trim(document.line(place)) == stop.text { found = place; break } }
+                stop.line = found
+            }
+            stop.line = int(min(stop.line, last))
+            stop.text = strings.trim(document.line(stop.line))
+            if used.contains(stop.line) { continue }
+            used.add(stop.line)
+            kept.push(stop)
+        }
+        if this.session.stops.contains(sheet.path) { this.session.stops.set(sheet.path, kept) }
+    }
+    private fn clearStops() {
+        for file in this.session.stops.keys() { this.session.stops.set(file, []); this.session.send(file) }
+        this.session.stops.clear()
+    }
+    private fn stand(frame: debug.Frame) {
+        this.messageTime = 0
+        this.page(3)
+        if disk.exists(frame.file) {
+            this.openAt(frame.file, frame.line, frame.column)
+            if this.compact() { this.sheet = true }
+        }
+    }
+    private fn showStops() {
+        this.area.stops = []
+        this.area.idle = []
+        this.area.at = -1
+        this.area.failure = ""
+        for sheet in this.here() {
+            for stop in this.session.stops.get(sheet.path) ?? [] { this.area.stops.push(stop.line); this.area.idle.push(stop.idle && this.session.on) }
+            if !this.session.paused || this.session.frame >= this.session.frames.length { continue }
+            let frame = this.session.frames[this.session.frame]
+            if frame.file != sheet.path { continue }
+            this.area.at = frame.line
+            this.area.calling = this.session.frame > 0
+            if this.session.reason == "error" { this.area.failure = strings.replace(this.session.message, "\n", " ") }
+        }
+    }
+    // The value of the name at a place, with the names before it.
+    private fn value(place: code.Place, done: fn(debug.Value)) {
+        let line = this.area.document.line(place.line)
+        var from = place.column
+        var to = place.column
+        while from > 0 && (named(substring(line, from - 1, 1)) || substring(line, from - 1, 1) == ".") { from -= 1 }
+        while to < line.length && named(substring(line, to, 1)) { to += 1 }
+        if to == from { return }
+        this.session.find(strings.split(substring(line, from, to - from), "."), done)
     }
     // Whether packages are missing, which running installs.
     private fn lacks() -> Bool {
@@ -640,6 +759,8 @@ class Shell extends App {
     private fn halt() {
         if !this.runner.running() { return }
         this.runner.stop()
+        this.messageTime = 0
+        this.session.end()
         this.output.write("Stopped", this.look.colors.faint)
     }
     private fn follow(line: String) {
@@ -706,6 +827,14 @@ class Shell extends App {
         return [
             parts.Hit("Run the project", "", "F5", fn() { this.start() }),
             parts.Hit("Stop the program", "", "Shift F5", fn() { this.halt() }),
+            parts.Hit("Debug the project", "", "Ctrl F5", fn() { this.start(true) }),
+            parts.Hit("Pause or continue the program", "", "F6", fn() { this.hold() }),
+            parts.Hit("Set or remove a breakpoint", "", "F9", fn() { this.toggleStop(this.area.document.caret.line) }),
+            parts.Hit("Remove all breakpoints", "", "", fn() { this.clearStops() }),
+            parts.Hit("Next line", "", "F10", fn() { this.step("n") }),
+            parts.Hit("Into the function", "", "F11", fn() { this.step("s") }),
+            parts.Hit("Out of the function", "", "Shift F11", fn() { this.step("o") }),
+            parts.Hit("Show the debugger", "", "", fn() { this.page(3) }),
             parts.Hit("Save", "", "Ctrl S", fn() { this.save() }),
             parts.Hit("Save all", "", "Ctrl Shift S", fn() { this.storeAll() }),
             parts.Hit("Close the file", "", "Ctrl W", fn() { this.close(this.current) }),
@@ -757,7 +886,7 @@ class Shell extends App {
             _ = data.save()
         }
     }
-    private fn session() -> save.SaveData {
+    private fn record() -> save.SaveData {
         let name = match bytes.encodeUtf8(this.project) { Ok(data) => encoding.hex(crypto.sha256(data)), Err(_) => "none" }
         return save.SaveData("caside", "project_" + substring(name, 0, int(min(24, name.length))))
     }
@@ -766,11 +895,15 @@ class Shell extends App {
         if this.project == "" { return }
         var state = "${this.current}"
         for sheet in this.sheets { for item in sheet.level { state += " ${item.version}" } state += " ${sheet.path} ${sheet.document.version} ${sheet.stored} ${sheet.document.caret.line} ${sheet.document.caret.column}" }
+        var stops = ""
+        for pair in this.session.stops.items() { for stop in pair.1 { stops += "${stop.line}\t${pair.0}\n" } }
+        state += stops
         if state == this.kept { return }
         this.kept = state
-        let data = this.session()
+        let data = this.record()
         data.setInt("count", this.sheets.length)
         data.setInt("current", this.current)
+        data.setString("stops", stops)
         for i in 0..this.sheets.length {
             let sheet = this.sheets[i]
             data.setString("path_${i}", sheet.path)
@@ -782,10 +915,17 @@ class Shell extends App {
         data.close()
     }
     private fn restore() {
-        let data = this.session()
+        let data = this.record()
         _ = data.load()
         let wanted = data.getInt("current", 0)
         var current = 0
+        for line in strings.split(data.getString("stops", ""), "\n") {
+            let words = strings.split(line, "\t")
+            if words.length != 2 || !disk.exists(words[1]) { continue }
+            let list = this.session.stops.get(words[1]) ?? []
+            list.push(debug.Stop(strings.parseInt(words[0]) ?? 0))
+            this.session.stops.set(words[1], list)
+        }
         for i in 0..data.getInt("count", 0) {
             let file = data.getString("path_${i}", "")
             if this.sheetOf(file) >= 0 || !disk.exists(file) || !this.load(file) { continue }
@@ -851,8 +991,8 @@ class Shell extends App {
         this.wanted.skin = [parts.FlatSkin()]
         this.wire()
 
-        let controls: [ui.Control] = [this.area, this.stage, this.inspector, this.inspectorEdge, this.trail, this.tabs, this.bar, this.panelEdge, this.pages, this.notes, this.output, this.results,
-            this.wanted, this.shut, this.tree, this.add, this.sideEdge, this.menu, this.finder, this.play, this.stop, this.panelTool,
+        let controls: [ui.Control] = [this.area, this.stage, this.inspector, this.inspectorEdge, this.trail, this.tabs, this.bar, this.panelEdge, this.pages, this.notes, this.output, this.results, this.calls, this.values, this.callsEdge,
+            this.wanted, this.shut, this.tree, this.add, this.sideEdge, this.menu, this.finder, this.play, this.bug, this.onward, this.over, this.into, this.out, this.stop, this.panelTool,
             this.more, this.palette, this.options, this.ask]
         for control in controls { this.root.add(control) }
         this.dress()
@@ -905,6 +1045,15 @@ class Shell extends App {
         this.finder.clicked.connect(fn(on: Bool) { this.findFile() })
         this.play.clicked.connect(fn(on: Bool) { this.start() })
         this.stop.clicked.connect(fn(on: Bool) { this.halt() })
+        this.bug.clicked.connect(fn(on: Bool) { this.start(true) })
+        this.onward.clicked.connect(fn(on: Bool) { this.hold() })
+        this.over.clicked.connect(fn(on: Bool) { this.step("n") })
+        this.into.clicked.connect(fn(on: Bool) { this.step("s") })
+        this.out.clicked.connect(fn(on: Bool) { this.step("o") })
+        this.session.landed.connect(fn(file: String) { for sheet in this.sheets { if sheet.path == file { sheet.marked = -1 } } })
+        this.session.stood.connect(fn(frame: debug.Frame) { this.stand(frame) })
+        this.area.stopped.connect(fn(line: Int) { this.toggleStop(line) })
+        this.callsEdge.moved.connect(fn(by: Float) { this.callsWidth = clamp(this.callsWidth + by, 180, 900) })
         this.add.clicked.connect(fn(on: Bool) { this.treeMenu([]) })
         this.more.clicked.connect(fn(on: Bool) { this.findCommand() })
         this.palette.closed.connect(fn(on: Bool) { this.focusPage() })
@@ -919,7 +1068,12 @@ class Shell extends App {
             for sheet in this.here() {
                 if !strings.endsWith(sheet.path, ".rook") { continue }
                 this.tell()
-                this.service.explain(sheet.path, place.line, place.column, fn(text: String) { if this.area.hovered { this.area.tip = text } })
+                var valued = false
+                if this.session.paused {
+                    let still = mouseX()
+                    this.value(place, fn(value: debug.Value) { valued = true; if this.area.hovered && mouseX() == still { this.area.tip = "${value.name}: ${value.kind} = ${shorten(value.text)}" } })
+                }
+                this.service.explain(sheet.path, place.line, place.column, fn(text: String) { if this.area.hovered && !valued { this.area.tip = text } })
             }
         })
         this.service.found.connect(fn(news: (String, [service.Problem])) {
@@ -932,6 +1086,7 @@ class Shell extends App {
             this.output.write(line.0, match strings.contains(line.0, "error:") { true => c.error, false => match line.1 { true => c.warning, false => c.text } })
         })
         this.runner.ended.connect(fn(status: Int) {
+            this.session.end()
             this.output.write("Ended with status ${status}", match status { 0 => this.look.colors.good, _ => this.look.colors.error })
         })
     }
@@ -963,6 +1118,21 @@ class Shell extends App {
         this.stop.place(right, line, button, button)
         this.stop.enabled = this.runner.running()
         this.stop.tint = match this.stop.enabled { true => this.look.colors.error, false => this.look.colors.strong }
+        let debugging = this.session.on
+        for tool in [this.out, this.into, this.over, this.onward] {
+            tool.visible = debugging
+            tool.enabled = this.session.paused || tool == this.onward
+            if debugging { right -= button; tool.place(right, line, button, button) }
+        }
+        this.onward.icon = match this.session.paused { true => "play", false => "pause" }
+        this.onward.tint = match this.session.paused { true => this.look.colors.good, false => -1 }
+        this.onward.hint = match this.session.paused { true => "Continue (F5)", false => "Pause (F6)" }
+        this.play.visible = !debugging
+        this.bug.visible = !debugging && !system.mobile()
+        this.bug.label = match compact { true => "", false => "Debug" }
+        this.bug.enabled = this.project != ""
+        let other = this.bug.wide(button)
+        if this.bug.visible { right -= other; this.bug.place(right, line, other, button) }
         let wide = this.play.wide(button)
         right -= wide
         this.play.place(right, line, wide, button)
@@ -993,6 +1163,10 @@ class Shell extends App {
         this.output.visible = panel && this.pages.selected == 1
         this.results.visible = panel && this.pages.selected == 2
         this.wanted.visible = this.results.visible
+        let looking = panel && this.pages.selected == 3
+        this.calls.visible = looking && this.session.paused
+        this.values.visible = this.calls.visible
+        this.callsEdge.visible = this.calls.visible
         if panel {
             low -= tall
             this.panelEdge.place(left, low - 3, width, 7)
@@ -1000,6 +1174,10 @@ class Shell extends App {
             this.shut.place(left + width - titles - 2, low + 3, titles - 4, titles - 4)
             this.notes.place(left, low + titles + 2, width, tall - titles - 2)
             this.output.place(left, low + titles + 2, width, tall - titles - 2)
+            let across = floor(min(this.callsWidth, width * 0.6))
+            this.calls.place(left, low + titles + 2, across, tall - titles - 2)
+            this.callsEdge.place(left + across - 3, low + titles + 2, 7, tall - titles - 2)
+            this.values.place(left + across + 1, low + titles + 2, width - across - 1, tall - titles - 2)
             this.wanted.place(left + 14, low + titles + 8, min(420, width - 28), 26)
             this.results.place(left, low + titles + 40, width, tall - titles - 40)
         }
@@ -1032,7 +1210,11 @@ class Shell extends App {
     private fn keys() {
         if this.palette.visible || this.ask.visible || this.options.visible { return }
         let shift = input.modifier("shift")
-        if pressed("f5") { if shift { this.halt() } else { this.start() } }
+        if pressed("f5") { if shift { this.halt() } else if input.modifier("ctrl") { this.start(true) } else { this.go() } }
+        if pressed("f6") { this.hold() }
+        if pressed("f9") && this.area.visible { this.toggleStop(this.area.document.caret.line) }
+        if pressed("f10") { this.step("n") }
+        if pressed("f11") { this.step(match shift { true => "o", false => "s" }) }
         if pressed("f12") && this.sheets.length > 0 { this.jump(this.area.document.caret) }
         if !(input.modifier("ctrl") || input.modifier("gui")) || down("right alt") { return }
         if pressed("s") { this.saving = match shift { true => 2, false => 1 } }
@@ -1061,6 +1243,8 @@ class Shell extends App {
         this.checked += dt
         this.service.poll()
         this.runner.poll()
+        for sheet in this.sheets { this.settle(sheet) }
+        this.showStops()
         if this.missing {
             this.recheck -= delta()
             if this.recheck <= 0 || !this.runner.running() { this.recheck = 2; this.service.again(); this.missing = this.runner.running() && this.lacks() }
@@ -1150,7 +1334,8 @@ class Shell extends App {
         this.look.note("${warnings}", at + 19, y, 25, c.muted)
         at += 48
         if this.messageTime > 0 { this.look.note(this.look.cut(this.message, width - 480), at, y, 25, match this.messageBad { true => c.error, false => c.text }) }
-        else if this.runner.running() { this.look.note("Running", at, y, 25, c.good) }
+        else if this.session.paused { this.look.note(this.look.cut(this.state(), width - 480), at, y, 25, match this.session.reason { "error" => c.error, _ => c.warning }) }
+        else if this.runner.running() { this.look.note(match this.session.on { true => "Debugging", false => "Running" }, at, y, 25, c.good) }
         var right = x + width - 14
         let texts = [match this.service.state { "ready" => "Rook ${this.service.version}", "missing" => "Rook not found", "off" => "", _ => "Rook…" }]
         if this.sheets.length > 0 && this.area.visible {
@@ -1164,6 +1349,13 @@ class Shell extends App {
             this.look.note(part, right, y, 25, c.muted)
             right -= 22
         }
+    }
+    private fn state() -> String {
+        return match this.session.reason { "breakpoint" => "Stopped at a breakpoint", "step" => "Stopped", "pause" => "Paused", _ => strings.replace(this.session.message, "\n", " ") }
+    }
+    private fn debugHint() -> String {
+        if !this.session.on { return match system.mobile() { true => "Debugging needs the compiler, which phones do not have yet", false => "Click beside a line number to stop there, then start with Debug (Ctrl F5)" } }
+        return "The program runs. F6 pauses it."
     }
     override fn draw() {
         let c = this.look.colors
@@ -1190,6 +1382,7 @@ class Shell extends App {
             gfx.outline(this.wanted.x - 3, this.wanted.y, this.wanted.width + 6, this.wanted.height, 1, gfx.Color(match this.wanted.focused { true => c.accent, false => c.line }), 4)
             if this.wanted.value == "" { this.look.write("Search in all files", this.wanted.x + 7, this.wanted.y, 26, c.faint) }
         }
+        if this.pages.visible && this.pages.selected == 3 && !this.session.paused { this.look.write(this.debugHint(), this.pages.x + 14, this.pages.y + this.pages.height + 7, this.look.row(), c.muted) }
         if this.sheets.length == 0 { this.empty() }
         for sheet in this.here() { if sheet.image != 0 { this.showImage(sheet.image) } }
         if compact && this.drawer && this.tree.visible {
@@ -1206,6 +1399,7 @@ class Shell extends App {
             this.add.drawTree()
             for cover in this.covers() { if cover.visible { cover.drawTree() } }
         } else { this.root.draw() }
+        if !this.palette.visible && !this.options.visible && !this.ask.visible { for tool in [this.play, this.bug, this.onward, this.over, this.into, this.out, this.stop] { tool.drawHint() } }
         if compact && this.messageTime > 0 {
             let text = this.look.cut(this.message, safe.w - 60)
             let wide = this.look.width(text) + 28
@@ -1240,7 +1434,8 @@ class Shell extends App {
                 parts.Hit("Open a recent project", "", "Ctrl R", fn() { this.findRecent() })]
         }
         return [parts.Hit("Open a file", "", "Ctrl P", fn() { this.findFile() }), parts.Hit("Run a command", "", "Ctrl Shift P", fn() { this.findCommand() }),
-            parts.Hit("Search the project", "", "Ctrl Shift F", fn() { this.findEverywhere() }), parts.Hit("Run the project", "", "F5", fn() { this.start() })]
+            parts.Hit("Search the project", "", "Ctrl Shift F", fn() { this.findEverywhere() }), parts.Hit("Run the project", "", "F5", fn() { this.start() }),
+            parts.Hit("Debug the project", "", "Ctrl F5", fn() { this.start(true) })]
     }
     private fn startBox(index: Int) -> Box {
         let tall = match this.compact() { true => 42.0, false => 30.0 }
@@ -1265,6 +1460,7 @@ class Shell extends App {
 
 private const STARTER = "import game\n\nfn main() {\n    window(320, 180, \"My game\", 3)\n    while running() {\n        clear(0x202030)\n        text(\"Hello\", 140, 84, 0xffffff, 1)\n        present()\n    }\n}\n"
 
+private fn named(letter: String) -> Bool { let c = strings.codePoints(letter)[0]; return c == 95 || c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c > 127 }
 private fn shorten(text: String) -> String {
     let line = strings.replace(text, "\n", " ")
     if line.length <= 64 { return line }

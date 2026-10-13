@@ -1,5 +1,6 @@
 namespace parts
 // The controls of the window. They are flat and only show a background where something happens.
+import collections
 import game
 import game.events as events
 import game.graphics as gfx
@@ -30,6 +31,9 @@ class Tool extends Part {
     var label: String = ""
     var tint: Int = -1
     var lit: Bool = false
+    // What it does, shown after a moment.
+    var hint: String = ""
+    private var still: Float = 0
     var clicked: events.Signal<Bool> = events.Signal<Bool>()
     constructor(style: look.Look, icon: String, label: String = "", tint: Int = -1) {
         super(style)
@@ -43,6 +47,15 @@ class Tool extends Part {
         return 30 + this.look.width(this.label) + 8
     }
     override fn activate() { this.clicked.emit(true) }
+    override fn update() { super.update(); this.still = match this.hovered && !down("mouse1") { true => this.still + delta(), false => 0.0 } }
+    fn drawHint() {
+        if this.hint == "" || this.still < 0.5 || !this.visible || this.look.touch { return }
+        let c = this.look.colors
+        let wide = this.look.noteWidth(this.hint) + 18
+        let box = Box(clamp(floor(this.x + (this.width - wide) / 2), 4, canvasWidth() - wide - 4), this.y + this.height + 5, wide, 24)
+        above(box, c)
+        this.look.note(this.hint, box.x + 9, box.y, 24, c.text)
+    }
     override fn draw() {
         let c = this.look.colors
         let box = Box(this.x + 1, this.y + 1, this.width - 2, this.height - 2)
@@ -89,6 +102,9 @@ class Sheet {
     // A level that is edited as a picture. Its text follows when someone needs it.
     var level: [level.Level] = []
     var written: Int = 0
+    // The version whose breakpoints have the right lines, and how many lines it has.
+    var marked: Int = -1
+    var markedLines: Int = 0
     // A picture, which cannot be edited.
     var image: Int = 0
     fn dirty() -> Bool {
@@ -948,6 +964,14 @@ class CodePage extends code.CodeArea {
     var tip: String = ""
     var found: [code.Place] = []
     var foundLength: Int = 0
+    // Lines with a breakpoint, the line where the program stands or -1, and what went wrong there.
+    var stops: [Int] = []
+    var idle: [Bool] = []
+    var at: Int = -1
+    var failure: String = ""
+    // The line is a caller of the one where the program stands.
+    var calling: Bool = false
+    var stopped: events.Signal<Int> = events.Signal<Int>()
     private var still: Float = 0
     private var typing: String = ""
     private var lastX: Float = 0
@@ -956,6 +980,18 @@ class CodePage extends code.CodeArea {
     private var pairVersion: Int = -1
     private var pairCaret: code.Place = code.Place(-1, 0)
     constructor(style: look.Look) { super(code.Document()); this.look = style }
+    override fn gutter() -> Float { return super.gutter() + 14 }
+    private fn beside(x: Float) -> Bool { return !this.look.touch && x < this.x + this.gutter() - 4 }
+    private fn lineAt(y: Float) -> Int {
+        let line = this.placeAt(this.x + this.gutter(), y).line
+        let box = this.boxAt(code.Place(line, 0))
+        return match y >= box.y && y < box.y + box.h { true => line, false => -1 }
+    }
+    override fn pointerClick(x: Float, y: Float) {
+        if !this.beside(x) { super.pointerClick(x, y); return }
+        this.suggest([])
+        if this.lineAt(y) >= 0 { this.stopped.emit(this.lineAt(y)) }
+    }
     override fn update() {
         super.update()
         let control = input.modifier("ctrl") || input.modifier("gui")
@@ -1029,12 +1065,48 @@ class CodePage extends code.CodeArea {
         let end = this.boxAt(code.Place(place.line, place.column + length))
         gfx.outline(box.x, box.y + 2, end.x - box.x, box.h - 4, 1, gfx.Color(color), 2)
     }
+    private fn standing(line: Int) {
+        let c = this.look.colors
+        let row = this.boxAt(code.Place(line, 0))
+        let bad = this.failure != ""
+        gfx.rectangle(this.x, row.y, this.width, row.h, gfx.Color(match bad { true => c.error, false => match this.calling { true => c.muted, false => c.warning } }, 0.16))
+        if bad {
+            let end = this.boxAt(code.Place(line, this.document.line(line).length))
+            this.look.note(this.look.cut(this.failure, max(60, this.x + this.width - end.x - 40)), end.x + 24, row.y, row.h, c.error)
+        }
+    }
+    private fn drawStops() {
+        let c = this.look.colors
+        gfx.push()
+        gfx.clip(this.x, this.y, this.gutter(), this.height)
+        for i in 0..this.stops.length {
+            let box = this.boxAt(code.Place(this.stops[i], 0))
+            if this.idle[i] { gfx.outline(this.x + 6, floor(box.y + box.h / 2) - 4, 9, 9, 1.2, gfx.Color(c.muted), 4.5); continue }
+            gfx.roundedRect(this.x + 6, floor(box.y + box.h / 2) - 4, 10, 10, 5, gfx.Color(c.error))
+        }
+        if this.hovered && this.beside(mouseX()) && !down("mouse1") {
+            let line = this.lineAt(mouseY())
+            if line >= 0 && !collections.contains(this.stops, line) {
+                let box = this.boxAt(code.Place(line, 0))
+                gfx.roundedRect(this.x + 6, floor(box.y + box.h / 2) - 4, 10, 10, 5, gfx.Color(c.error, 0.35))
+            }
+        }
+        if this.at >= 0 && this.at < this.document.lineCount() {
+            let box = this.boxAt(code.Place(this.at, 0))
+            let x = this.x + 6
+            let y = floor(box.y + box.h / 2)
+            gfx.Path().moveTo(x, y - 5).lineTo(x + 6, y - 5).lineTo(x + 11, y).lineTo(x + 6, y + 5).lineTo(x, y + 5).close().stroke(1.5, gfx.Color(match this.failure != "" { true => c.error, false => match this.calling { true => c.muted, false => c.warning } }))
+        }
+        gfx.pop()
+    }
     override fn draw() {
         super.draw()
+        this.drawStops()
         if this.suggesting() { return }
         let c = this.look.colors
         gfx.push()
         gfx.clip(this.x + this.gutter(), this.y, this.width - this.gutter(), this.height)
+        if this.at >= 0 && this.at < this.document.lineCount() { this.standing(this.at) }
         if this.focused { for place in this.brackets() { this.frame(place, 1, c.strong) } }
         for place in this.found { this.frame(place, this.foundLength, c.warning) }
         gfx.pop()

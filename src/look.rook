@@ -85,7 +85,19 @@ fn icon(name: String, x: Float, y: Float, size: Float, color: Int) {
     let weight = 1.25
     if name == "play" { p.moveTo(5, 3.2).lineTo(12.6, 8).lineTo(5, 12.8).close().fill(ink) }
     else if name == "stop" { p.rectangle(4, 4, 8, 8, 1.2).fill(ink) }
-    else if name == "dot" { p.ellipse(8, 8, 3.4, 3.4).fill(ink) }
+    else if name == "pause" { p.rectangle(4, 3.6, 2.8, 8.8, 0.8).rectangle(9.2, 3.6, 2.8, 8.8, 0.8).fill(ink) }
+    else if name == "bug" {
+        p.ellipse(8, 9.2, 3.5, 4.2).moveTo(8, 5.2).lineTo(8, 13.2).moveTo(4.6, 7.6).lineTo(2, 6).moveTo(4.4, 9.6).lineTo(1.6, 9.6).moveTo(4.8, 11.6).lineTo(2.4, 13.4)
+        p.moveTo(11.4, 7.6).lineTo(14, 6).moveTo(11.6, 9.6).lineTo(14.4, 9.6).moveTo(11.2, 11.6).lineTo(13.6, 13.4)
+        p.moveTo(5.9, 5.4).curveTo(6, 2.9, 8, 2.9).curveTo(10, 2.9, 10.1, 5.4).stroke(weight, ink)
+    } else if name == "over" {
+        p.moveTo(2.4, 8.6).curveTo(4, 3.4, 8, 3.4).curveTo(11.4, 3.4, 13, 7.6).moveTo(13.6, 3.8).lineTo(13.2, 7.9).lineTo(9.4, 6.6).stroke(weight, ink)
+        gfx.Path().ellipse(8, 11.8, 1.6, 1.6).fill(ink)
+    } else if name == "into" || name == "out" {
+        if name == "into" { p.moveTo(8, 2).lineTo(8, 8.8).moveTo(4.8, 5.8).lineTo(8, 9).lineTo(11.2, 5.8).stroke(weight, ink) }
+        else { p.moveTo(8, 9).lineTo(8, 2.2).moveTo(4.8, 5.2).lineTo(8, 2).lineTo(11.2, 5.2).stroke(weight, ink) }
+        gfx.Path().ellipse(8, 12.6, 1.6, 1.6).fill(ink)
+    } else if name == "dot" { p.ellipse(8, 8, 3.4, 3.4).fill(ink) }
     else if name == "right" { p.moveTo(6.3, 4.3).lineTo(10, 8).lineTo(6.3, 11.7).stroke(weight, ink) }
     else if name == "down" { p.moveTo(4.3, 6.3).lineTo(8, 10).lineTo(11.7, 6.3).stroke(weight, ink) }
     else if name == "up" { p.moveTo(4.3, 9.7).lineTo(8, 6).lineTo(11.7, 9.7).stroke(weight, ink) }
