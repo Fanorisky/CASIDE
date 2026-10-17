@@ -70,6 +70,10 @@ class Shell extends App {
     private var lastX: Float = 0
     private var lastY: Float = 0
     private var stale: Bool = false
+    private var back: [service.Spot] = []
+    private var ahead: [service.Spot] = []
+    private var gone: [String] = []
+    private var shape: String = "default"
     private var kept: String = ""
     private var message: String = ""
     private var messageTime: Float = 0
@@ -145,9 +149,9 @@ class Shell extends App {
         this.calls = debug.Calls(style, this.session)
         this.values = debug.Values(style, this.session)
         this.callsEdge = parts.Edge(style, true)
-        this.play.hint = "Run (F5)"
+        this.play.hint = "Run without the debugger (Ctrl F5)"
         this.stop.hint = "Stop (Shift F5)"
-        this.bug.hint = "Debug (Ctrl F5)"
+        this.bug.hint = "Debug (F5)"
         this.over.hint = "Next line (F10)"
         this.into.hint = "Into the function (F11)"
         this.out.hint = "Out of the function (Shift F11)"
@@ -226,6 +230,9 @@ class Shell extends App {
         this.project = folder
         this.sheets = []
         this.current = 0
+        this.back.clear()
+        this.ahead.clear()
+        this.gone.clear()
         this.problems.clear()
         this.files = []
         this.known = []
@@ -361,7 +368,8 @@ class Shell extends App {
         this.palette.open("Choose a picture with tiles", hits)
         this.root.focus.focus(this.palette.field)
     }
-    private fn open(file: String) {
+    private fn open(file: String) { this.remember(); this.bring(file) }
+    private fn bring(file: String) {
         var index = this.sheetOf(file)
         if index < 0 {
             if !this.load(file) { return }
@@ -370,8 +378,9 @@ class Shell extends App {
         this.show(index)
         this.focusPage()
     }
-    private fn openAt(file: String, line: Int, column: Int) {
-        this.open(file)
+    private fn openAt(file: String, line: Int, column: Int) { this.remember(); this.goThere(file, line, column) }
+    private fn goThere(file: String, line: Int, column: Int) {
+        this.bring(file)
         for sheet in this.here() { if sheet.path == file && sheet.level.length > 0 { this.switchView() } }
         if this.sheets.length > 0 && this.sheets[this.current].path == file {
             this.area.goTo(line, column)
@@ -410,6 +419,7 @@ class Shell extends App {
         let index = this.sheetOf(sheet.path)
         if index < 0 { return }
         this.sheets.remove(index)
+        this.gone.push(sheet.path)
         this.service.close(sheet.path)
         _ = this.problems.remove(sheet.path)
         this.collectNotes()
@@ -667,8 +677,10 @@ class Shell extends App {
         }
     }
 
+    private fn restart() { this.start(this.session.on) }
+
     // Debugging
-    private fn go() { if this.session.paused { this.step("c") } else if this.session.on { this.say("The program runs already. Shift F5 stops it.") } else { this.start() } }
+    private fn go() { if this.session.paused { this.step("c") } else if this.session.on { this.say("The program runs already. Shift F5 stops it.") } else { this.start(true) } }
     private fn step(command: String) { this.session.resume(command) }
     private fn hold() { if this.session.paused { this.step("c") } else { this.session.pause() } }
     private fn toggleStop(line: Int) {
@@ -679,7 +691,7 @@ class Shell extends App {
             let after = collections.filter(before, fn(stop: debug.Stop) -> Bool { return stop.line != line })
             if after.length == before.length {
                 after.push(debug.Stop(line, strings.trim(sheet.document.line(line))))
-                if this.runner.running() && !this.session.on { this.say("Start with Debug (Ctrl F5) to stop at breakpoints") }
+                if this.runner.running() && !this.session.on { this.say("Start with Debug (F5) to stop at breakpoints") }
             }
             if after.length == 0 { _ = this.session.stops.remove(sheet.path) } else { this.session.stops.set(sheet.path, after) }
             this.session.send(sheet.path, !sheet.dirty())
@@ -722,7 +734,7 @@ class Shell extends App {
         this.messageTime = 0
         this.page(3)
         if disk.exists(frame.file) {
-            this.openAt(frame.file, frame.line, frame.column)
+            this.goThere(frame.file, frame.line, frame.column)
             if this.compact() { this.sheet = true }
         }
     }
@@ -805,14 +817,72 @@ class Shell extends App {
     private fn findLine() {
         if this.sheets.length == 0 { return }
         this.ask.askText("Go to line", "1 to ${this.area.document.lineCount()}", "", [parts.Choice("Go", fn(text: String) {
-            match strings.parseInt(strings.trim(text)) { Some(line) => { this.area.goTo(line - 1); this.focusPage() }, None => {} }
+            match strings.parseInt(strings.trim(text)) { Some(line) => { this.remember(); this.area.goTo(line - 1); this.focusPage() }, None => {} }
         }), parts.Choice("Cancel", fn(text: String) {})])
         this.root.focus.focus(this.ask.field)
     }
-    private fn findText() {
-        if this.sheets.length == 0 { return }
+    private fn findText(replacing: Bool = false) {
+        if this.sheets.length == 0 || !this.area.visible { return }
         this.bar.open(this.area.document)
-        this.root.focus.focus(this.bar.words)
+        this.root.focus.focus(match replacing && this.bar.words.value != "" { true => this.bar.other, false => this.bar.words })
+    }
+    private fn findAgain(direction: Int) { if this.sheets.length > 0 && this.area.visible { this.bar.again(this.area.document, direction) } }
+    private fn nextProblem(direction: Int) {
+        let notes = this.notes.notes
+        if notes.length == 0 { this.say("No problems in the open files"); return }
+        var index = match direction > 0 { true => 0, false => notes.length - 1 }
+        for sheet in this.here() {
+            let caret = sheet.document.caret
+            for i in 0..notes.length { if notes[i].path == sheet.path && notes[i].line == caret.line && notes[i].from == caret.column { index = (i + direction + notes.length) % notes.length } }
+        }
+        this.openAt(notes[index].path, notes[index].line, notes[index].from)
+        this.say(notes[index].text, notes[index].kind == parts.ERROR)
+    }
+    // Runs a change of the open text that did not come from its own keys.
+    private fn edit(run: fn()) {
+        if this.sheets.length == 0 || !this.area.visible { return }
+        run()
+        this.stale = true
+        this.quiet = 0
+    }
+    private fn textMenu() {
+        let area = this.area
+        this.options.open(mouseX(), mouseY(), [parts.Hit("Cut", "", "Ctrl X", fn() { this.edit(fn() { area.cut() }) }), parts.Hit("Copy", "", "Ctrl C", fn() { area.copy() }),
+            parts.Hit("Paste", "", "Ctrl V", fn() { this.edit(fn() { area.paste() }) }), parts.Hit("Select everything", "", "Ctrl A", fn() { area.document.selectAll() }),
+            parts.Hit("Go to the definition", "", "F12", fn() { this.jump(area.document.caret) }), parts.Hit("Set or remove a breakpoint", "", "F9", fn() { this.toggleStop(area.document.caret.line) }),
+            parts.Hit("Format the file", "", "Ctrl Shift I", fn() { this.format() })])
+    }
+
+    // Where someone was before
+    private fn spot() -> [service.Spot] { for sheet in this.here() { return [service.Spot(sheet.path, sheet.document.caret.line, sheet.document.caret.column)] } return [] }
+    private fn remember() {
+        for spot in this.spot() {
+            if this.back.length > 0 { let last = this.back[this.back.length - 1]; if last.file == spot.file && last.line == spot.line { return } }
+            this.back.push(spot)
+            if this.back.length > 100 { this.back.remove(0) }
+            this.ahead.clear()
+        }
+    }
+    private fn travel(from: [service.Spot], to: [service.Spot]) {
+        while from.length > 0 {
+            let spot = from.pop()
+            let now = this.spot()
+            if !disk.exists(spot.file) || now.length > 0 && now[0].file == spot.file && now[0].line == spot.line { continue }
+            for place in now { to.push(place) }
+            this.goThere(spot.file, spot.line, spot.column)
+            return
+        }
+    }
+    private fn reopen() {
+        while this.gone.length > 0 {
+            let file = this.gone.pop()
+            if disk.exists(file) && this.sheetOf(file) < 0 { this.open(file); return }
+        }
+    }
+    private fn focusFiles() {
+        if this.compact() { this.drawer = true } else { this.sideShown = true }
+        this.arrange()
+        this.root.focus.focus(this.tree)
     }
     private fn findEverywhere() {
         let chosen = this.area.document.selection()
@@ -825,38 +895,66 @@ class Shell extends App {
     private fn look3() { this.search = disk.Search(this.wanted.value, this.files); this.results.notes = [] }
     private fn commands() -> [parts.Hit] {
         return [
-            parts.Hit("Run the project", "", "F5", fn() { this.start() }),
+            parts.Hit("Debug the project", "", "F5", fn() { this.start(true) }),
+            parts.Hit("Run without the debugger", "", "Ctrl F5", fn() { this.start() }),
+            parts.Hit("Start again", "", "Ctrl Shift F5", fn() { this.restart() }),
             parts.Hit("Stop the program", "", "Shift F5", fn() { this.halt() }),
-            parts.Hit("Debug the project", "", "Ctrl F5", fn() { this.start(true) }),
             parts.Hit("Pause or continue the program", "", "F6", fn() { this.hold() }),
             parts.Hit("Set or remove a breakpoint", "", "F9", fn() { this.toggleStop(this.area.document.caret.line) }),
             parts.Hit("Remove all breakpoints", "", "", fn() { this.clearStops() }),
             parts.Hit("Next line", "", "F10", fn() { this.step("n") }),
             parts.Hit("Into the function", "", "F11", fn() { this.step("s") }),
             parts.Hit("Out of the function", "", "Shift F11", fn() { this.step("o") }),
-            parts.Hit("Show the debugger", "", "", fn() { this.page(3) }),
+            parts.Hit("Show the debugger", "", "Ctrl Shift Y", fn() { this.page(3) }),
+            parts.Hit("Undo", "", "Ctrl Z", fn() { this.edit(fn() { _ = this.area.document.undo() }) }),
+            parts.Hit("Redo", "", "Ctrl Y", fn() { this.edit(fn() { _ = this.area.document.redo() }) }),
+            parts.Hit("Turn lines into comments and back", "", "Ctrl /", fn() { this.edit(fn() { this.area.toggleComment() }) }),
+            parts.Hit("Move lines up", "", "Alt Up", fn() { this.edit(fn() { this.area.moveLines(-1) }) }),
+            parts.Hit("Move lines down", "", "Alt Down", fn() { this.edit(fn() { this.area.moveLines(1) }) }),
+            parts.Hit("Copy lines up", "", "Shift Alt Up", fn() { this.edit(fn() { this.area.copyLines(-1) }) }),
+            parts.Hit("Copy lines down", "", "Shift Alt Down", fn() { this.edit(fn() { this.area.copyLines(1) }) }),
+            parts.Hit("Delete lines", "", "Ctrl Shift K", fn() { this.edit(fn() { this.area.deleteLines() }) }),
+            parts.Hit("New line below", "", "Ctrl Enter", fn() { this.edit(fn() { this.area.openLine(1) }) }),
+            parts.Hit("New line above", "", "Ctrl Shift Enter", fn() { this.edit(fn() { this.area.openLine(-1) }) }),
+            parts.Hit("Indent lines", "", "Ctrl ]", fn() { this.edit(fn() { this.area.indentLines(1) }) }),
+            parts.Hit("Outdent lines", "", "Ctrl [", fn() { this.edit(fn() { this.area.indentLines(-1) }) }),
+            parts.Hit("Select lines", "", "Ctrl L", fn() { this.edit(fn() { this.area.selectLines() }) }),
+            parts.Hit("Select the next match", "", "Ctrl D", fn() { this.edit(fn() { this.area.selectNext() }) }),
+            parts.Hit("Go to the other bracket", "", "Ctrl Shift \\", fn() { this.edit(fn() { this.area.jumpBracket() }) }),
+            parts.Hit("Suggest names", "", "Ctrl Space", fn() { this.complete() }),
             parts.Hit("Save", "", "Ctrl S", fn() { this.save() }),
             parts.Hit("Save all", "", "Ctrl Shift S", fn() { this.storeAll() }),
             parts.Hit("Close the file", "", "Ctrl W", fn() { this.close(this.current) }),
+            parts.Hit("Open the closed file again", "", "Ctrl Shift T", fn() { this.reopen() }),
             parts.Hit("New file…", "", "Ctrl N", fn() { this.make(this.project, false) }),
             parts.Hit("New level…", "", "", fn() { this.newLevel() }),
             parts.Hit("Switch between level and text", "", "Ctrl E", fn() { this.switchView() }),
             parts.Hit("New project…", "", "", fn() { this.newProject() }),
             parts.Hit("Open folder…", "", "Ctrl O", fn() { this.chooseFolder(this.home()) }),
             parts.Hit("Open a recent project…", "", "Ctrl R", fn() { this.findRecent() }),
-            parts.Hit("Find and replace", "", "Ctrl F", fn() { this.findText() }),
+            parts.Hit("Find", "", "Ctrl F", fn() { this.findText() }),
+            parts.Hit("Replace", "", "Ctrl H", fn() { this.findText(true) }),
+            parts.Hit("Next match", "", "F3", fn() { this.findAgain(1) }),
+            parts.Hit("Previous match", "", "Shift F3", fn() { this.findAgain(-1) }),
             parts.Hit("Search the project", "", "Ctrl Shift F", fn() { this.findEverywhere() }),
             parts.Hit("Go to line…", "", "Ctrl G", fn() { this.findLine() }),
             parts.Hit("Go to a name…", "", "Ctrl Shift O", fn() { this.findName() }),
             parts.Hit("Go to the definition", "", "F12", fn() { this.jump(this.area.document.caret) }),
+            parts.Hit("Next problem", "", "F8", fn() { this.nextProblem(1) }),
+            parts.Hit("Previous problem", "", "Shift F8", fn() { this.nextProblem(-1) }),
+            parts.Hit("Go back", "", "Alt Left", fn() { this.travel(this.back, this.ahead) }),
+            parts.Hit("Go forward", "", "Alt Right", fn() { this.travel(this.ahead, this.back) }),
             parts.Hit("Format the file", "", "Ctrl Shift I", fn() { this.format() }),
             parts.Hit("Show or hide the files", "", "Ctrl B", fn() { this.toggleSide() }),
             parts.Hit("Show or hide the panel", "", "Ctrl J", fn() { this.togglePanel() }),
             parts.Hit("Show problems", "", "Ctrl Shift M", fn() { this.page(0) }),
+            parts.Hit("Show the output", "", "Ctrl Shift U", fn() { this.page(1) }),
+            parts.Hit("Go to the files", "", "Ctrl Shift E", fn() { this.focusFiles() }),
             parts.Hit("Copy the output", "", "", fn() { _ = system.setClipboard(this.output.text()) }),
             parts.Hit("Change between dark and light", "", "", fn() { this.bright = !this.bright; this.dress(); this.keepPreferences() }),
             parts.Hit("Larger", "", "Ctrl +", fn() { this.resizeAll(0.125) }),
-            parts.Hit("Smaller", "", "Ctrl -", fn() { this.resizeAll(-0.125) })
+            parts.Hit("Smaller", "", "Ctrl -", fn() { this.resizeAll(-0.125) }),
+            parts.Hit("Normal size", "", "Ctrl 0", fn() { this.resizeAll(1 - this.zoom) })
         ]
     }
     private fn findCommand() {
@@ -1052,6 +1150,7 @@ class Shell extends App {
         this.out.clicked.connect(fn(on: Bool) { this.step("o") })
         this.session.landed.connect(fn(file: String) { for sheet in this.sheets { if sheet.path == file { sheet.marked = -1 } } })
         this.session.stood.connect(fn(frame: debug.Frame) { this.stand(frame) })
+        this.area.menued.connect(fn(on: Bool) { this.textMenu() })
         this.area.stopped.connect(fn(line: Int) { this.toggleStop(line) })
         this.callsEdge.moved.connect(fn(by: Float) { this.callsWidth = clamp(this.callsWidth + by, 180, 900) })
         this.add.clicked.connect(fn(on: Bool) { this.treeMenu([]) })
@@ -1210,33 +1309,81 @@ class Shell extends App {
     private fn keys() {
         if this.palette.visible || this.ask.visible || this.options.visible { return }
         let shift = input.modifier("shift")
-        if pressed("f5") { if shift { this.halt() } else if input.modifier("ctrl") { this.start(true) } else { this.go() } }
+        let ctrl = (input.modifier("ctrl") || input.modifier("gui")) && !down("right alt")
+        let alt = input.modifier("alt") && !down("right alt")
+        if pressed("f1") { this.findCommand(); return }
+        if pressed("f2") && this.tree.focused { for entry in this.tree.now() { this.rename(entry) } }
+        if pressed("delete") && this.tree.focused { for entry in this.tree.now() { this.erase(entry) } }
+        if pressed("f3") { this.findAgain(match shift { true => -1, false => 1 }) }
+        if pressed("f5") {
+            if ctrl && shift { this.restart() } else if shift { this.halt() } else if ctrl { this.start() } else { this.go() }
+        }
         if pressed("f6") { this.hold() }
+        if pressed("f8") { this.nextProblem(match shift { true => -1, false => 1 }) }
         if pressed("f9") && this.area.visible { this.toggleStop(this.area.document.caret.line) }
         if pressed("f10") { this.step("n") }
         if pressed("f11") { this.step(match shift { true => "o", false => "s" }) }
         if pressed("f12") && this.sheets.length > 0 { this.jump(this.area.document.caret) }
-        if !(input.modifier("ctrl") || input.modifier("gui")) || down("right alt") { return }
-        if pressed("s") { this.saving = match shift { true => 2, false => 1 } }
-        if pressed("o") { if shift { this.findName() } else { this.chooseFolder(this.home()) } }
-        if pressed("=") || pressed("keypad +") { this.resizeAll(0.125) }
+        if alt && !ctrl {
+            if pressed("left") { this.travel(this.back, this.ahead) }
+            if pressed("right") { this.travel(this.ahead, this.back) }
+            if shift && pressed("f") { this.format() }
+            for i in 1..10 { if pressed("${i}") && i <= this.sheets.length { this.show(i - 1); this.focusPage() } }
+            return
+        }
+        if !ctrl { return }
+        if pressed("=") || pressed("+") || pressed("keypad +") { this.resizeAll(0.125) }
         if pressed("-") || pressed("keypad -") { this.resizeAll(-0.125) }
-        if pressed("0") { this.resizeAll(1 - this.zoom) }
+        if pressed("0") || pressed("keypad 0") { this.resizeAll(1 - this.zoom) }
+        if pressed("s") { this.saving = match shift { true => 2, false => 1 } }
         if pressed("space") && this.area.focused { this.complete() }
+        if pressed("tab") || pressed("pagedown") || pressed("pageup") { this.turn(match pressed("pageup") || pressed("tab") && shift { true => -1, false => 1 }) }
+        if pressed("f4") { this.close(this.current) }
+        if shift {
+            if pressed("p") { this.findCommand() }
+            if this.project == "" { return }
+            if pressed("o") { this.findName() }
+            if pressed("f") { this.findEverywhere() }
+            if pressed("e") { this.focusFiles() }
+            if pressed("i") { this.format() }
+            if pressed("m") { this.page(0) }
+            if pressed("u") { this.page(1) }
+            if pressed("y") { this.page(3) }
+            if pressed("t") { this.reopen() }
+            if pressed("\\") { this.edit(fn() { this.area.jumpBracket() }) }
+            return
+        }
+        if pressed("o") { this.chooseFolder(this.home()) }
         if pressed("r") { this.findRecent() }
         if this.project == "" { return }
-        if pressed("p") { if shift { this.findCommand() } else { this.findFile() } }
-        if pressed("f") { if shift { this.findEverywhere() } else { this.findText() } }
-        if pressed("h") { this.findText() }
+        if pressed("p") { this.findFile() }
+        if pressed("t") { this.findName() }
+        if pressed("f") { this.findText() }
+        if pressed("h") { this.findText(true) }
         if pressed("g") { this.findLine() }
-        if pressed("i") && shift { this.format() }
-        if pressed("m") && shift { this.page(0) }
         if pressed("n") { this.make(this.project, false) }
         if pressed("e") { this.switchView() }
         if pressed("b") { this.toggleSide() }
-        if pressed("j") { this.togglePanel() }
-        if pressed("w") && this.sheets.length > 0 { this.close(this.current) }
-        if pressed("tab") && this.sheets.length > 1 { this.show((this.current + match shift { true => this.sheets.length - 1, false => 1 }) % this.sheets.length); this.focusPage() }
+        if pressed("j") || pressed("`") { this.togglePanel() }
+        if pressed("w") { this.close(this.current) }
+    }
+    private fn turn(step: Int) {
+        if this.sheets.length < 2 { return }
+        this.show((this.current + step + this.sheets.length) % this.sheets.length)
+        this.focusPage()
+    }
+    // The system keeps the last shape, so it only hears about changes.
+    private fn point() {
+        var next = "default"
+        if this.palette.visible || this.ask.visible || this.options.visible {
+            for field in [this.palette.field, this.ask.field] { if field.visible && field.hovered { next = "text" } }
+        } else if this.sideEdge.used() || this.inspectorEdge.used() || this.callsEdge.used() { next = "resize-x" }
+        else if this.panelEdge.used() { next = "resize-y" }
+        else if this.area.visible && this.area.writes() { next = "text" }
+        else { for field in [this.wanted, this.bar.words, this.bar.other, this.inspector.field] { if field.visible && field.hovered { next = "text" } } }
+        if next == this.shape || system.mobile() { return }
+        this.shape = next
+        input.cursorShape(next)
     }
     private fn background(dt: Float) {
         this.quiet += dt
@@ -1303,6 +1450,7 @@ class Shell extends App {
         // Keys belong to the level unless someone types a value.
         if this.inspector.visible && !this.inspector.busy() && (this.inspector.focused || this.inspector.field.focused) { this.focusPage() }
         this.arrange()
+        this.point()
         this.background(dt)
         let moved = mouseX() != this.lastX || mouseY() != this.lastY || mouseWheelY() != 0 || down("mouse1") || this.quiet < 1
         this.lastX = mouseX()
@@ -1354,7 +1502,7 @@ class Shell extends App {
         return match this.session.reason { "breakpoint" => "Stopped at a breakpoint", "step" => "Stopped", "pause" => "Paused", _ => strings.replace(this.session.message, "\n", " ") }
     }
     private fn debugHint() -> String {
-        if !this.session.on { return match system.mobile() { true => "Debugging needs the compiler, which phones do not have yet", false => "Click beside a line number to stop there, then start with Debug (Ctrl F5)" } }
+        if !this.session.on { return match system.mobile() { true => "Debugging needs the compiler, which phones do not have yet", false => "Click beside a line number to stop there, then start with Debug (F5)" } }
         return "The program runs. F6 pauses it."
     }
     override fn draw() {
@@ -1434,8 +1582,8 @@ class Shell extends App {
                 parts.Hit("Open a recent project", "", "Ctrl R", fn() { this.findRecent() })]
         }
         return [parts.Hit("Open a file", "", "Ctrl P", fn() { this.findFile() }), parts.Hit("Run a command", "", "Ctrl Shift P", fn() { this.findCommand() }),
-            parts.Hit("Search the project", "", "Ctrl Shift F", fn() { this.findEverywhere() }), parts.Hit("Run the project", "", "F5", fn() { this.start() }),
-            parts.Hit("Debug the project", "", "Ctrl F5", fn() { this.start(true) })]
+            parts.Hit("Search the project", "", "Ctrl Shift F", fn() { this.findEverywhere() }), parts.Hit("Debug the project", "", "F5", fn() { this.start(true) }),
+            parts.Hit("Run the project", "", "Ctrl F5", fn() { this.start() })]
     }
     private fn startBox(index: Int) -> Box {
         let tall = match this.compact() { true => 42.0, false => 30.0 }

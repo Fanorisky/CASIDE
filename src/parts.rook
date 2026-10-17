@@ -166,6 +166,9 @@ class FileTabs extends Part {
     override fn update() {
         if this.sheets.length == 0 { return }
         if this.hovered { this.scroll -= (mouseWheelY() - mouseWheelX()) * 48 }
+        if this.hovered && pressed("mouse2") {
+            for i in 0..this.sheets.length { if this.boxOf(i).contains(mouseX(), mouseY()) { this.closed.emit(i); return } }
+        }
         if this.seen != this.selected {
             this.seen = this.selected
             let box = this.boxOf(this.selected)
@@ -256,6 +259,7 @@ class FileTree extends Part {
         this.chosen = entry.path
         this.picked.emit(entry)
     }
+    fn now() -> [Entry] { if this.current >= 0 && this.current < this.rows.length { return [this.rows[this.current]] } return [] }
     private fn ask(y: Float) {
         let index = int(floor((y - this.y + this.scroll) / this.look.row()))
         if index >= 0 && index < this.rows.length { this.current = index; this.asked.emit([this.rows[index]]) } else { this.asked.emit([]) }
@@ -528,13 +532,13 @@ class Edge extends Part {
     private var last: Float = 0
     private var dragging: Bool = false
     constructor(style: look.Look, vertical: Bool) { super(style); this.vertical = vertical; this.focusable = false }
+    fn used() -> Bool { return this.visible && (this.hovered || this.dragging) }
     override fn holdsPointer() -> Bool { return true }
     override fn update() {
         let at = match this.vertical { true => mouseX(), false => mouseY() }
         if this.hovered && pressed("mouse1") { this.dragging = true; this.last = at }
         if !down("mouse1") { this.dragging = false }
         if this.dragging && at != this.last { this.moved.emit(at - this.last); this.last = at }
-        if (this.hovered || this.dragging) && !this.look.touch { input.cursorShape(match this.vertical { true => "resize-x", false => "resize-y" }) }
     }
     override fn draw() {
         let c = this.look.colors
@@ -590,6 +594,7 @@ class Palette extends Part {
     private var top: Int = 0
     private var grabbed: Float = -1
     private var slid: Bool = false
+    private var waiting: Bool = false
     constructor(style: look.Look) {
         super(style)
         this.field.maxBytes = 4096
@@ -625,6 +630,7 @@ class Palette extends Part {
         this.hint = hint
         this.pointer = mouseY()
         this.grabbed = -1
+        this.waiting = true
         this.visible = true
         this.search("")
     }
@@ -654,7 +660,8 @@ class Palette extends Part {
         if ui.typed("down") || ui.typed("up") { this.top = int(clamp(this.top, this.current - this.shown() + 1, this.current)) }
         let box = this.frame()
         this.top -= mouseWheelY() * 3
-        if pressed("mouse1") { this.grabbed = mouseY(); this.slid = false }
+        // The press that opened it does not choose or close.
+        if this.waiting { this.waiting = down("mouse1") } else if pressed("mouse1") { this.grabbed = mouseY(); this.slid = false }
         if this.look.touch && this.grabbed >= 0 && down("mouse1") && abs(mouseY() - this.grabbed) >= this.row() / 2 {
             this.slid = true
             this.top -= int(match mouseY() > this.grabbed { true => 1, false => -1 })
@@ -761,6 +768,7 @@ class Ask extends Part {
     private var text: String = ""
     private var choices: [Choice] = []
     private var danger: Bool = false
+    private var waiting: Bool = false
     constructor(style: look.Look) {
         super(style)
         this.visible = false
@@ -777,6 +785,7 @@ class Ask extends Part {
         this.choices = choices
         this.danger = danger
         this.field.visible = false
+        this.waiting = true
         this.visible = true
     }
     fn askText(title: String, text: String, value: String, choices: [Choice]) {
@@ -814,6 +823,7 @@ class Ask extends Part {
     override fn update() {
         if pressed("escape") { this.visible = false; this.closed.emit(true); return }
         if pressed("enter") && !(this.field.visible && this.field.focused) { this.use(0); return }
+        if this.waiting { this.waiting = down("mouse1"); return }
         if !pressed("mouse1") { return }
         for i in 0..this.choices.length { if this.boxOf(i).contains(mouseX(), mouseY()) { this.use(i); return } }
     }
@@ -902,6 +912,13 @@ class FindBar extends Part {
         for i in 0..this.matches.length { if this.matches[i] == this.document.first() && this.document.selection().length == this.words.value.length { return i } }
         return -1
     }
+    // Looks for the last words, or for what is selected.
+    fn again(document: code.Document, direction: Int) {
+        this.document = document
+        let chosen = document.selection()
+        if this.words.value == "" && !strings.contains(chosen, "\n") { this.words.value = chosen }
+        if this.words.value != "" { this.go(direction) }
+    }
     fn go(direction: Int) {
         this.collect()
         if this.matches.length == 0 { return }
@@ -980,6 +997,14 @@ class CodePage extends code.CodeArea {
     private var pairVersion: Int = -1
     private var pairCaret: code.Place = code.Place(-1, 0)
     constructor(style: look.Look) { super(code.Document()); this.look = style }
+    var menued: events.Signal<Bool> = events.Signal<Bool>()
+    protected override fn rightClick(x: Float, y: Float) { if this.look.touch { super.rightClick(x, y) } else { this.menued.emit(true) } }
+    fn writes() -> Bool { return !this.look.touch && this.hovered && !this.beside(mouseX()) }
+    // Goes to the other bracket.
+    fn jumpBracket() {
+        let pair = this.brackets()
+        if pair.length == 2 { this.goTo(pair[1].line, pair[1].column) }
+    }
     override fn gutter() -> Float { return super.gutter() + 14 }
     private fn beside(x: Float) -> Bool { return !this.look.touch && x < this.x + this.gutter() - 4 }
     private fn lineAt(y: Float) -> Int {

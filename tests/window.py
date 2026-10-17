@@ -101,14 +101,14 @@ def replaces(w):
 
 def follows_errors(w):
     w.main.write_text(MAIN.replace('"hello"', "nothing"))
-    w.play("f5", 250, "mouse=400,749", "mouse=400,749 mouse1", 10)
+    w.play("ctrl f5", 250, "mouse=400,749", "mouse=400,749 mouse1", 10)
     session = w.session()
     assert (session["line_0"], session["column_0"]) == (2, 10), session
 
 
 def stops_programs(w):
     w.main.write_text('import time\nimport fs\nfn main() {\n    fs.writeText("started", "")\n    time.sleepMillis(4000)\n    fs.writeText("late", "")\n}\n')
-    w.play("f5", 200, "shift f5", 10)
+    w.play("ctrl f5", 200, "shift f5", 10)
     assert Path(w.project, "started").exists()
     time.sleep(4.5)
     assert not Path(w.project, "late").exists()
@@ -260,23 +260,23 @@ fn main() {
 
 def stops_at_breakpoints(w):
     w.main.write_text(COUNTING)
-    w.play(stop_at(11), "ctrl f5", 300, "f5", 100, "f5", 100)
+    w.play(stop_at(11), "f5", 300, "f5", 100, "f5", 100)
     assert Path(w.project, "life").read_text() == "7" and not Path(w.project, "over").exists()
     assert stops(w) == [11] and w.session()["line_0"] == 10
     # The breakpoint is still there in the next session. Without it, the program ends.
-    w.play("ctrl f5", 300, stop_at(11), "f5", 100)
+    w.play("f5", 300, stop_at(11), "f5", 100)
     assert stops(w) == [] and Path(w.project, "over").exists()
 
 
 def steps(w):
     w.main.write_text(COUNTING)
-    w.play(stop_at(10), "ctrl f5", 300, "f11", 100)
+    w.play(stop_at(10), "f5", 300, "f11", 100)
     assert w.session()["line_0"] == 3
-    w.play("ctrl f5", 300, "f11", 100, "f10", 100, "shift f11", 40)
+    w.play("f5", 300, "f11", 100, "f10", 100, "shift f11", 40)
     # Nothing is left to do in the line of the call.
     assert w.session()["line_0"] == 10
     # The caller in the list of functions.
-    w.play("ctrl f5", 300, "f11", 100, "mouse=400,764", "mouse=400,764 mouse1", 10)
+    w.play("f5", 300, "f11", 100, "mouse=400,764", "mouse=400,764 mouse1", 10)
     assert w.session()["line_0"] == 9
 
 
@@ -292,15 +292,15 @@ def moves_breakpoints(w):
 
 def shows_failures(w):
     w.main.write_text("fn pick(list: [Int], at: Int) -> Int {\n    return list[at]\n}\nfn main() {\n    pick([1, 2], 7)\n}\n")
-    w.play("ctrl f5", 250)
+    w.play("f5", 250)
     assert w.session()["line_0"] == 1
 
 
 def pauses_programs(w):
     w.main.write_text("fn main() {\n    var turns = 0\n    while turns >= 0 {\n        turns += 1\n    }\n}\n")
-    w.play("ctrl f5", 300, "f6", 60)
+    w.play("f5", 300, "f6", 60)
     assert w.session()["line_0"] in (2, 3), w.session()
-    w.play("ctrl f5", 300, "f9", 60, "shift f5", 10)
+    w.play("f5", 300, "f9", 60, "shift f5", 10)
 
 
 def debugs_new_code(w):
@@ -317,10 +317,49 @@ class Demo extends App {
 }
 fn main() { run(Demo(), 64, 48, "demo", 1) }
 """)
-    w.play("ctrl f5", 400, "down", "down", "down", "down", "down", "end", "enter", "text=_%20=%20fs.writeText(%22new%22,%20%22%22)", 5, "ctrl s", 500,
+    w.play("f5", 400, "down", "down", "down", "down", "down", "end", "enter", "text=_%20=%20fs.writeText(%22new%22,%20%22%22)", 5, "ctrl s", 500,
            stop_at(8), 120, frames=200)
     assert Path(w.project, "new").exists() and Path(w.project, "old").exists()
     assert w.session()["line_0"] == 7 and stops(w) == [8], w.session()
+
+
+def keeps_the_palette_open(w):
+    """A quick click on the three dots, and one on a command."""
+    w.play("mouse=1786,18", "mouse=1786,18 mouse1", 20, "text=new%20file", "enter", 3, "ctrl a", "text=dots.rook", "enter", 5)
+    assert Path(w.project, "dots.rook").exists()
+    w.play("mouse=1786,18", "mouse=1786,18 mouse1", 20, "text=new%20file", "mouse=800,60", "mouse=800,60 mouse1", 3, "ctrl a", "text=two.rook", "enter", 5)
+    assert Path(w.project, "two.rook").exists()
+    # A click elsewhere closes it, and the letters go to the page.
+    w.play("mouse=1786,18", "mouse=1786,18 mouse1", 20, "mouse=300,600", "mouse=300,600 mouse1", 5, "text=//", "ctrl s")
+    assert any("//" in file.read_text() for file in w.project.rglob("*.rook"))
+
+
+def edits_lines(w):
+    w.main.write_text("one\ntwo\nthree\n")
+    w.play("alt down", "alt shift down", "ctrl enter", "text=new", "ctrl shift k", "ctrl s")
+    assert w.main.read_text() == "two\none\none\nthree\n", w.main.read_text()
+
+
+def switches_files(w):
+    other = w.project / "src/other.rook"
+    other.write_text("a\nb\n")
+    w.play("ctrl p", "text=other.rook", "enter", 5, "ctrl tab", 3, "ctrl tab", 3, "text=x", "ctrl s", "alt 1", 3, "text=//", "ctrl s")
+    assert other.read_text() == "xa\nb\n" and w.main.read_text() == "//" + MAIN, (other.read_text(), w.main.read_text())
+    w.play("alt 2", 3, "ctrl w", 3, "ctrl shift t", 5, "text=y", "ctrl s")
+    assert "y" in other.read_text(), other.read_text()
+
+
+def goes_back(w):
+    w.play("ctrl g", "text=4", "enter", 3, "alt left", 3)
+    assert w.session()["line_0"] == 0
+    w.play("ctrl g", "text=4", "enter", 3, "alt left", 3, "alt right", 3)
+    assert w.session()["line_0"] == 3
+
+
+def finds_again(w):
+    w.main.write_text("cat dog\ncat\ncat\n")
+    w.play("ctrl f", "text=cat", "escape", 3, "f3", "f3", "f3", "shift f3", "text=x", "ctrl s")
+    assert w.main.read_text() == "cat dog\nx\ncat\n", w.main.read_text()
 
 
 def run(test):
@@ -331,7 +370,7 @@ def run(test):
             return f"{test.__name__}:{error.__traceback__.tb_next.tb_lineno}: {error!r}"[:600]
 
 
-tests = [saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
+tests = [keeps_the_palette_open, edits_lines, switches_files, goes_back, finds_again, saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
          pauses_programs, debugs_new_code, stops_programs, completes, formats, jumps, paints, fills_and_undoes, places_things, moves_and_edits_things, types_fast, makes_levels, switches_to_text, keeps_unsaved_levels]
 wanted = sys.argv[2:]
 with concurrent.futures.ThreadPoolExecutor(4) as pool:
