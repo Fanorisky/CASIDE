@@ -1303,8 +1303,6 @@ class Shell extends App {
         if !this.area.visible { this.bar.visible = false }
         let find = min(440, width - 16)
         this.bar.place(left + width - find - 12, top + tab + 4, find, this.bar.tall())
-        this.area.found = match this.bar.visible { true => this.bar.matches, false => [] }
-        this.area.foundLength = this.bar.words.value.length
     }
     private fn keys() {
         if this.palette.visible || this.ask.visible || this.options.visible { return }
@@ -1506,6 +1504,8 @@ class Shell extends App {
         return "The program runs. F6 pauses it."
     }
     override fn draw() {
+        this.area.found = match this.bar.visible && this.sheets.length > 0 { true => this.bar.current(), false => [] }
+        this.area.foundLength = this.bar.words.value.length
         let c = this.look.colors
         clear(c.page)
         let safe = display.safeArea()

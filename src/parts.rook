@@ -52,7 +52,7 @@ class Tool extends Part {
         if this.hint == "" || this.still < 0.5 || !this.visible || this.look.touch { return }
         let c = this.look.colors
         let wide = this.look.noteWidth(this.hint) + 18
-        let box = Box(clamp(floor(this.x + (this.width - wide) / 2), 4, canvasWidth() - wide - 4), this.y + this.height + 5, wide, 24)
+        let box = Box(clamp(floor(this.x + (this.width - wide) / 2), 4, max(4, canvasWidth() - wide - 4)), this.y + this.height + 5, wide, 24)
         above(box, c)
         this.look.note(this.hint, box.x + 9, box.y, 24, c.text)
     }
@@ -162,7 +162,7 @@ class FileTabs extends Part {
             return
         }
     }
-    override fn adjust(step: Int) { this.picked.emit(int(clamp(this.selected + step, 0, this.sheets.length - 1))) }
+    override fn adjust(step: Int) { if this.sheets.length > 0 { this.picked.emit(int(clamp(this.selected + step, 0, max(0, this.sheets.length - 1)))) } }
     override fn update() {
         if this.sheets.length == 0 { return }
         if this.hovered { this.scroll -= (mouseWheelY() - mouseWheelX()) * 48 }
@@ -302,11 +302,11 @@ class FileTree extends Part {
             let before = this.current
             if ui.typed("down") { this.current += 1 }
             if ui.typed("up") { this.current -= 1 }
-            this.current = int(clamp(this.current, 0, this.rows.length - 1))
+            this.current = int(clamp(this.current, 0, max(0, this.rows.length - 1)))
             let entry = this.rows[this.current]
             if entry.folder && (pressed("right") && !entry.open || pressed("left") && entry.open) { this.toggle(entry) }
             if pressed("enter") { this.use(this.current) }
-            if this.current != before { this.scroll = clamp(this.scroll, (this.current + 1) * row - this.height, this.current * row) }
+            if this.current != before { this.scroll = clamp(this.scroll, min(this.current * row, (this.current + 1) * row - this.height), this.current * row) }
         }
         this.scroll = clamp(this.scroll, 0, this.limit())
     }
@@ -378,7 +378,7 @@ class PageTabs extends Part {
     override fn pointerClick(x: Float, y: Float) {
         for i in 0..this.items.length { if this.boxOf(i).contains(x, y) { this.picked.emit(i) } }
     }
-    override fn adjust(step: Int) { this.picked.emit(int(clamp(this.selected + step, 0, this.items.length - 1))) }
+    override fn adjust(step: Int) { this.picked.emit(int(clamp(this.selected + step, 0, max(0, this.items.length - 1)))) }
     override fn draw() {
         let c = this.look.colors
         for i in 0..this.items.length {
@@ -657,7 +657,7 @@ class Palette extends Part {
         if ui.typed("up") { this.current -= 1 }
         let before = this.top
         this.current = int(clamp(this.current, 0, max(0, this.found.length - 1)))
-        if ui.typed("down") || ui.typed("up") { this.top = int(clamp(this.top, this.current - this.shown() + 1, this.current)) }
+        if ui.typed("down") || ui.typed("up") { this.top = int(clamp(this.top, this.current - max(1, this.shown()) + 1, this.current)) }
         let box = this.frame()
         this.top -= mouseWheelY() * 3
         // The press that opened it does not choose or close.
@@ -861,10 +861,12 @@ class FindBar extends Part {
     private var exact: Bool = false
     private var seen: String = ""
     private var version: Int = -1
+    private var searched: code.Document
     private var tools: [Tool] = []
     constructor(style: look.Look, document: code.Document) {
         super(style)
         this.document = document
+        this.searched = document
         this.visible = false
         for field in [this.words, this.other] { field.maxBytes = 4096; field.skin = [FlatSkin()]; this.add(field) }
         this.words.submitted.connect(fn(value: String) { this.collect(); this.go(match input.modifier("shift") { true => -1, false => 1 }) })
@@ -893,9 +895,12 @@ class FindBar extends Part {
         this.version = -1
         this.visible = true
     }
+    // The matches in the text as it is now.
+    fn current() -> [code.Place] { this.collect(); return this.matches }
     private fn collect() {
         let state = this.words.value
-        if this.version == this.document.version && this.seen == state { return }
+        if this.searched == this.document && this.version == this.document.version && this.seen == state { return }
+        this.searched = this.document
         this.version = this.document.version
         this.seen = state
         this.matches = []
@@ -908,7 +913,7 @@ class FindBar extends Part {
         }
     }
     // The match that is selected, or -1.
-    private fn current() -> Int {
+    private fn chosen() -> Int {
         for i in 0..this.matches.length { if this.matches[i] == this.document.first() && this.document.selection().length == this.words.value.length { return i } }
         return -1
     }
@@ -936,7 +941,7 @@ class FindBar extends Part {
     }
     private fn replace() {
         this.collect()
-        if this.current() >= 0 { this.document.pause(); _ = this.document.insert(this.other.value) }
+        if this.chosen() >= 0 { this.document.pause(); _ = this.document.insert(this.other.value) }
         this.go(1)
     }
     override fn arrange() {
@@ -964,7 +969,7 @@ class FindBar extends Part {
         if this.words.value == "" { this.look.write("Find", this.words.x + 7, this.words.y, 26, c.faint) }
         if this.other.value == "" { this.look.write("Replace with", this.other.x + 7, this.other.y, 26, c.faint) }
         var state = ""
-        if this.words.value != "" { state = match this.matches.length { 0 => "None", _ => "${this.current() + 1}/${this.matches.length}" } }
+        if this.words.value != "" { state = match this.matches.length { 0 => "None", _ => "${this.chosen() + 1}/${this.matches.length}" } }
         this.look.note(state, this.words.x + this.words.width + 8, this.words.y, 26, match state { "None" => c.error, _ => c.muted })
     }
 }
@@ -994,6 +999,7 @@ class CodePage extends code.CodeArea {
     private var lastX: Float = 0
     private var lastY: Float = 0
     private var pair: [code.Place] = []
+    private var pairOf: [code.Document] = []
     private var pairVersion: Int = -1
     private var pairCaret: code.Place = code.Place(-1, 0)
     constructor(style: look.Look) { super(code.Document()); this.look = style }
@@ -1052,7 +1058,8 @@ class CodePage extends code.CodeArea {
     // The other bracket for the one beside the cursor, with it.
     private fn brackets() -> [code.Place] {
         let caret = this.document.caret
-        if this.pairVersion == this.document.version && caret == this.pairCaret { return this.pair }
+        if this.pairOf.length > 0 && this.pairOf[0] == this.document && this.pairVersion == this.document.version && caret == this.pairCaret { return this.pair }
+        this.pairOf = [this.document]
         this.pairVersion = this.document.version
         this.pairCaret = caret
         this.pair = []
@@ -1088,6 +1095,7 @@ class CodePage extends code.CodeArea {
         let box = this.boxAt(place)
         if box.y < this.y - box.h || box.y > this.y + this.height { return }
         let end = this.boxAt(code.Place(place.line, place.column + length))
+        if end.x - box.x < 2 { return }
         gfx.outline(box.x, box.y + 2, end.x - box.x, box.h - 4, 1, gfx.Color(color), 2)
     }
     private fn standing(line: Int) {

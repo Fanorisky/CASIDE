@@ -7,6 +7,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zlib
 
@@ -362,6 +363,36 @@ def finds_again(w):
     assert w.main.read_text() == "cat dog\nx\ncat\n", w.main.read_text()
 
 
+def changes_found_text(w):
+    """The search is open while the text gets shorter, in every way that this can happen."""
+    text = "x\n" + "word cat word cat\n" * 6
+    for steps in (["mouse=700,209 mouse1", 3, "ctrl a", "delete", 5, "ctrl z", 5, "ctrl y", 5],
+                  ["mouse=700,234 mouse1", 3, "ctrl shift k", "ctrl shift k", "ctrl shift k", "ctrl shift k", 5],
+                  ["mouse=700,234 mouse1", 3, "ctrl backspace", "ctrl backspace", "ctrl x", 5, "ctrl z", "ctrl z", 5],
+                  ["mouse=700,234 mouse1", 3, "f1", "text=delete%20lines", "enter", 5, "f1", "text=undo", "enter", 5],
+                  ["ctrl n", "ctrl a", "text=src/empty.rook", "enter", 5, "ctrl tab", 5, "ctrl tab", 5]):
+        w.main.write_text(text)
+        w.play("ctrl f", "text=cat", 3, *steps, "ctrl s", 5)
+    # Another file with as many changes as this one.
+    (w.project / "src/other.rook").write_text("y\n")
+    w.main.write_text(text)
+    w.play("ctrl p", "text=other.rook", "enter", 5, "ctrl tab", 5, "ctrl f", "text=cat", 5, "escape", "ctrl f", "ctrl tab", 5, "ctrl tab", 5)
+    changed = threading.Timer(3, lambda: w.main.write_text("x\n"))
+    w.main.write_text(text)
+    changed.start()
+    w.play("ctrl f", "text=cat", 700)
+
+
+def survives_empty_lists(w):
+    w.play("ctrl p", "text=nothingiscalledthis", 3, "down", "up", "enter", "escape", 3, "mouse=320,54 mouse1", 3, "ctrl w", 3, *["tab", "left", "right"] * 8, "ctrl tab", "f3")
+
+
+def changes_files_beside_brackets(w):
+    w.main.write_text("{\n}\n")
+    (w.project / "src/other.rook").write_text("\n\n\n")
+    w.play("ctrl p", "text=other.rook", "enter", 5, "ctrl tab", 5, "ctrl tab", 5, "ctrl tab", 5)
+
+
 def run(test):
     with tempfile.TemporaryDirectory() as folder:
         try:
@@ -370,7 +401,7 @@ def run(test):
             return f"{test.__name__}:{error.__traceback__.tb_next.tb_lineno}: {error!r}"[:600]
 
 
-tests = [keeps_the_palette_open, edits_lines, switches_files, goes_back, finds_again, saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
+tests = [changes_files_beside_brackets, survives_empty_lists, changes_found_text, keeps_the_palette_open, edits_lines, switches_files, goes_back, finds_again, saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
          pauses_programs, debugs_new_code, stops_programs, completes, formats, jumps, paints, fills_and_undoes, places_things, moves_and_edits_things, types_fast, makes_levels, switches_to_text, keeps_unsaved_levels]
 wanted = sys.argv[2:]
 with concurrent.futures.ThreadPoolExecutor(4) as pool:
