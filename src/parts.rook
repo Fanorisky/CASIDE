@@ -107,7 +107,13 @@ class Sheet {
     var markedLines: Int = 0
     // A picture, which cannot be edited.
     var image: Int = 0
+    // Files that belong to it and are saved with it, such as the styles of a page.
+    var linked: [Sheet] = []
     fn dirty() -> Bool {
+        for item in this.linked { if item.changed() { return true } }
+        return this.changed()
+    }
+    fn changed() -> Bool {
         for item in this.level { if item.version != this.written { return true } }
         return this.document.version != this.stored
     }
@@ -710,47 +716,86 @@ class Menu extends Part {
     var items: [Hit] = []
     private var left: Float = 0
     private var top: Float = 0
+    private var least: Float = 150
+    private var first: Int = 0
+    private var index: Int = -1
+    private var atX: Float = 0
+    private var atY: Float = 0
     private var waiting: Bool = false
     constructor(style: look.Look) { super(style); this.visible = false; this.modal = true }
     private fn row() -> Float { return match this.look.touch { true => 40.0, false => 28.0 } }
+    private fn count() -> Int { return int(min(this.items.length, max(1, floor((this.height - 16) / this.row())))) }
     private fn frame() -> Box {
-        var wide = 150.0
+        var wide = this.least
         for item in this.items { wide = max(wide, this.look.width(item.name) + this.look.noteWidth(item.keys) + 62) }
-        let tall = this.items.length * this.row() + 8
+        let tall = this.count() * this.row() + 8
         return Box(clamp(this.left, this.x + 4, max(this.x + 4, this.x + this.width - wide - 4)), clamp(this.top, this.y + 4, max(this.y + 4, this.y + this.height - tall - 4)), wide, tall)
     }
-    fn open(x: Float, y: Float, items: [Hit]) {
+    fn open(x: Float, y: Float, items: [Hit], least: Float = 150) {
         this.items = items
         this.left = x
         this.top = y
-        this.visible = true
+        this.least = least
+        this.first = 0
+        this.index = -1
+        for i in 0..items.length { if items[i].keys == "✓" { this.index = i; this.step(0) } }
+        this.visible = items.length > 0
+        this.atX = mouseX()
+        this.atY = mouseY()
         this.waiting = true
+    }
+    private fn under() -> Int {
+        let box = this.frame()
+        if !Box(box.x, box.y + 4, box.w, box.h - 8).contains(mouseX(), mouseY()) { return -1 }
+        return this.first + int(floor((mouseY() - box.y - 4) / this.row()))
+    }
+    private fn take(index: Int) {
+        this.visible = false
+        if index >= 0 && index < this.items.length { let run = this.items[index].run; run() }
+    }
+    private fn step(by: Int) {
+        this.index = match this.index < 0 { true => match by > 0 { true => 0, false => this.items.length - 1 }, false => (this.index + by + this.items.length) % this.items.length }
+        this.first = int(clamp(this.first, this.index - this.count() + 1, this.index))
     }
     override fn update() {
         if pressed("escape") { this.visible = false; return }
+        if ui.typed("down") { this.step(1) }
+        if ui.typed("up") { this.step(-1) }
+        if pressed("enter") && this.index >= 0 { this.take(this.index); return }
+        for letter in strings.chars(strings.lower(input.typedText())) {
+            for i in 1..this.items.length + 1 {
+                let next = (this.index + i) % this.items.length
+                if strings.startsWith(strings.lower(this.items[next].name), letter) { this.index = next; this.step(0); break }
+            }
+        }
+        this.first = int(clamp(this.first - floor(mouseWheelY() * 3), 0, this.items.length - this.count()))
+        if (mouseX() != this.atX || mouseY() != this.atY) && this.under() >= 0 { this.index = this.under() }
+        this.atX = mouseX()
+        this.atY = mouseY()
         // The press that opened it does not choose.
         if this.waiting { if !down("mouse1") && !down("mouse3") { this.waiting = false } return }
-        if !pressed("mouse1") && !pressed("mouse3") { return }
-        this.visible = false
-        let box = this.frame()
-        let index = int(floor((mouseY() - box.y - 4) / this.row()))
-        if box.contains(mouseX(), mouseY()) && index >= 0 && index < this.items.length { let run = this.items[index].run; run() }
+        if pressed("mouse1") || pressed("mouse3") { this.take(this.under()) }
     }
     override fn draw() {
         let c = this.look.colors
         let box = this.frame()
         above(box, c)
-        for i in 0..this.items.length {
-            let area = Box(box.x + 4, box.y + 4 + i * this.row(), box.w - 8, this.row())
-            if area.contains(mouseX(), mouseY()) { gfx.roundedRect(area.x, area.y, area.w, area.h, 4, gfx.Color(c.press)) }
+        for i in this.first..this.first + this.count() {
+            let area = Box(box.x + 4, box.y + 4 + (i - this.first) * this.row(), box.w - 8, this.row())
+            if i == this.index { gfx.roundedRect(area.x, area.y, area.w, area.h, 4, gfx.Color(c.press)) }
             let item = this.items[i]
             this.look.write(item.name, area.x + 10, area.y, area.h, c.text)
+            if item.keys == "✓" { look.icon("check", area.x + area.w - 24, area.y + (area.h - 14) / 2, 14, c.accent); continue }
             this.look.note(item.keys, area.x + area.w - 10 - this.look.noteWidth(item.keys), area.y, area.h, c.faint)
+        }
+        if this.count() < this.items.length {
+            let tall = box.h - 8
+            gfx.roundedRect(box.x + box.w - 5, box.y + 4 + tall * this.first / this.items.length, 3, max(12, tall * this.count() / this.items.length), 1.5, gfx.Color(c.faint, 0.6))
         }
     }
 }
 // The ground of something that lies above the window.
-private fn above(box: Box, c: look.Palette) {
+fn above(box: Box, c: look.Palette) {
     for i in 1..9 { gfx.roundedRect(box.x - i, box.y - i + 5, box.w + i * 2, box.h + i * 2, 8 + i, gfx.Color(0, 0.025)) }
     gfx.roundedRect(box.x, box.y, box.w, box.h, 7, gfx.Color(c.raised))
     gfx.outline(box.x, box.y, box.w, box.h, 1, gfx.Color(c.strong), 7)

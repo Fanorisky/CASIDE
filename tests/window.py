@@ -393,6 +393,107 @@ def changes_files_beside_brackets(w):
     w.play("ctrl p", "text=other.rook", "enter", 5, "ctrl tab", 5, "ctrl tab", 5, "ctrl tab", 5)
 
 
+PAGE = """<!-- The first menu -->
+<column class="screen"   padding="10" spacing="8">
+  <label id="title">Hello</label>
+  <row spacing="4">   <button id="one" width="80" height="30">One</button>
+    <button id="two" width="80" height="30">Two</button>
+  </row>
+  <include   src="none.ui"/>
+</column>
+"""
+STYLE = """/* Colors */
+label { color: #ffcc00 }   /* gold */
+#one { radius: 4;
+  fill: #203040 }
+"""
+
+
+def page(w, *steps, source=PAGE, style=STYLE, save=True):
+    """Opens a page, does something, and returns its text and the text of its style sheet."""
+    assets = w.project / "assets"
+    assets.mkdir(exist_ok=True)
+    (assets / "menu.ui").write_text(source)
+    (assets / "menu.style").write_text(style)
+    w.play("ctrl p", "text=menu.ui", "enter", 6, *steps, 3, *(["ctrl s", 4] if save else []))
+    return (assets / "menu.ui").read_text(), (assets / "menu.style").read_text()
+
+
+def on(x, y):
+    """Where a point of the page is in the window, on its first screen."""
+    return f"mouse={round(688 + x * 0.75)},{round(220 + y * 0.75)}"
+
+
+def click(place, button=1):
+    return [place, f"{place} mouse{button}", place]
+
+
+ONE, TWO = on(50, 40), on(134, 40)
+
+
+def keeps_pages(w):
+    """Everything can be undone, up to the same bytes."""
+    source = PAGE.replace("  <include   src=\"none.ui\"/>\n", "")
+    steps = [*click(ONE), "ctrl d", "delete", *click(TWO), "ctrl g", "ctrl u", "right", "shift up", "delete"]
+    changed, _ = page(w, *steps, source=source)
+    assert changed != source
+    assert page(w, *steps, *["ctrl z"] * 12, source=source) == (source, STYLE)
+
+
+def changes_one_attribute(w):
+    """Dragging the corner of a button, then its fields, then its style sheet."""
+    corner, further = on(92, 55), on(112, 55)
+    new, _ = page(w, *click(ONE), corner, "HOLD", corner + " mouse1", on(100, 55) + " mouse1", further + " mouse1", further)
+    assert new == PAGE.replace('id="one" width="80"', 'id="one" width="100"'), new
+    new, _ = page(w, *click(ONE), *click("mouse=1665,398"), "ctrl a", "text=120", "tab", "ctrl a", "text=44", "enter")
+    assert new == PAGE.replace('id="one" width="80" height="30"', 'id="one" width="120" height="44"'), new
+    new, style = page(w, *click(ONE), *click("mouse=1665,186"), "ctrl a", "text=Start", "enter")
+    assert new == PAGE.replace(">One<", ">Start<") and style == STYLE, new
+
+
+def moves_elements(w):
+    """Behind the other button, and a copy with Alt."""
+    end = on(168, 40)
+    dragged = [*click(ONE), "HOLD", ONE + " mouse1", on(100, 40) + " mouse1", end + " mouse1", end + " mouse1", end]
+    new, _ = page(w, *dragged)
+    row = new[new.index("<row"):new.index("</row")]
+    assert row.index('"two"') < row.index('"one"') and new.count("<button") == 2, new
+    new, _ = page(w, *[step + " alt" if step != "HOLD" else step for step in dragged])
+    assert new.count("<button") == 3 and 'id="one-2"' in new and new.index('"two"') < new.index('"one-2"'), new
+
+
+def adds_elements(w):
+    new, _ = page(w, *click(TWO), "a", 3, "text=checkbox", "enter", 4)
+    assert "<checkbox" in new and new.index('"two"') < new.index("<checkbox") < new.index("</row"), new
+    new, _ = page(w, *click("mouse=305,606"), 3, source="")
+    assert "<column" in new, new
+
+
+def changes_styles(w):
+    """A rule changes in its own file, which is saved with the page."""
+    new, style = page(w, *click(ONE), *click("mouse=1650,334"), 3, "down", "enter", 4, *click("mouse=1700,686"), "ctrl a", "text=9", "enter")
+    assert new == PAGE and style == STYLE.replace("radius: 4", "radius: 9"), (new, style)
+
+
+def joins_text_and_picture(w):
+    new, _ = page(w, "ctrl e", 3, *click("mouse=1300,335"), "ctrl home", "down", "down", "end", "text=<label>x</label>", 4, "ctrl s", *click("mouse=580,337"), "delete")
+    assert "<label>x</label>" in new and 'id="one"' not in new, new
+
+
+def keeps_unsaved_pages(w):
+    """Drafts of a page and of a style sheet that has no tab."""
+    new, style = page(w, *click(ONE), *click("mouse=1650,334"), 3, "down", "enter", 4, *click("mouse=1700,686"), "ctrl a", "text=9", "enter", *click(TWO), "delete", 70, save=False)
+    assert (new, style) == (PAGE, STYLE)
+    w.play(12, "ctrl s", 5)
+    new, style = [(w.project / "assets" / name).read_text() for name in ("menu.ui", "menu.style")]
+    assert 'id="two"' not in new and "radius: 9" in style, (new, style)
+
+
+def opens_broken_pages(w):
+    source = PAGE.replace("</row>", "</rows>")
+    assert page(w, *click(ONE), "delete", "a", 2, "escape", "ctrl e", 3, "ctrl e", source=source)[0] == source
+
+
 def run(test):
     with tempfile.TemporaryDirectory() as folder:
         try:
@@ -401,7 +502,7 @@ def run(test):
             return f"{test.__name__}:{error.__traceback__.tb_next.tb_lineno}: {error!r}"[:600]
 
 
-tests = [changes_files_beside_brackets, survives_empty_lists, changes_found_text, keeps_the_palette_open, edits_lines, switches_files, goes_back, finds_again, saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
+tests = [keeps_pages, changes_one_attribute, moves_elements, adds_elements, changes_styles, joins_text_and_picture, keeps_unsaved_pages, opens_broken_pages, changes_files_beside_brackets, survives_empty_lists, changes_found_text, keeps_the_palette_open, edits_lines, switches_files, goes_back, finds_again, saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
          pauses_programs, debugs_new_code, stops_programs, completes, formats, jumps, paints, fills_and_undoes, places_things, moves_and_edits_things, types_fast, makes_levels, switches_to_text, keeps_unsaved_levels]
 wanted = sys.argv[2:]
 with concurrent.futures.ThreadPoolExecutor(4) as pool:

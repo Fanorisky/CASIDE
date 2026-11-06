@@ -1,0 +1,680 @@
+namespace fields
+// A panel with values that every editor shares: numbers to drag, colors, choices, switches and words.
+import collections
+import game
+import game.events as events
+import game.graphics as gfx
+import game.input as input
+import game.ui as ui
+import look
+import parts
+import strings
+
+const TEXT = 0
+const NUMBER = 1
+const COLOR = 2
+const CHOICE = 3
+const CHECK = 4
+const ICONS = 5
+
+// What a cell offers: the value, its name, and a picture if there is one.
+struct Option { var value: String; var name: String; var icon: String = "" }
+
+class Cell {
+    var kind: Int
+    var value: String = ""
+    // Gives false when it does not accept the text.
+    var set: fn(String) -> Bool = fn(text: String) -> Bool { return false }
+    // What holds without a value.
+    var ghost: String = ""
+    // A letter or a picture before a number.
+    var mark: String = ""
+    var options: [Option] = []
+    var step: Float = 1
+    var least: Float = -10000000
+    var most: Float = 10000000
+    // How much of the row it takes beside the others.
+    var share: Float = 1
+    // The color to show, if the text is not one itself.
+    var tint: String = ""
+    var mono: Bool = false
+}
+
+const LINE = 0
+const TITLE = 1
+const WORDS = 2
+const LINK = 3
+const CHIPS = 4
+const OWN = 5
+
+class Row {
+    var kind: Int
+    var label: String = ""
+    var cells: [Cell] = []
+    var tall: Float = 28
+    // A small button at the end.
+    var icon: String = ""
+    var press: fn() = fn() {}
+    // Something about the value, such as the place where it comes from.
+    var note: String = ""
+    var tone: Int = -1
+    var struck: Bool = false
+    var mono: Bool = false
+    var open: Bool = true
+    var chips: [Option] = []
+    var pick: fn(String) = fn(value: String) {}
+    var paint: fn(Box) = fn(box: Box) {}
+    var click: fn(Box) = fn(box: Box) {}
+    var indent: Float = 0
+}
+
+fn numeral(value: Float) -> String {
+    let round = floor(value * 100 + 0.5) / 100
+    if round == floor(round) { return "${int(round)}" }
+    return "${round}"
+}
+// The number at the start of a text and what follows it, such as 50 and % .
+fn amount(text: String) -> [(Float, String)] {
+    let clean = strings.trim(strings.replace(text, ",", "."))
+    var at = clean.length
+    while at > 0 && match strings.parseFloat(substring(clean, 0, at)) { Some(_) => false, None => true } { at -= 1 }
+    if at == 0 { return [] }
+    let rest = strings.trim(substring(clean, at, clean.length - at))
+    let value = strings.parseFloat(substring(clean, 0, at)) ?? 0
+    if value != value || abs(value) > 100000000 { return [] }
+    return [(value, rest)]
+}
+fn isColor(text: String) -> Bool {
+    if !strings.startsWith(text, "#") || !strings.contains(" 4 7 9 ", " ${text.length} ") { return false }
+    for i in 1..text.length { if !strings.contains("0123456789abcdef", strings.lower(substring(text, i, 1))) { return false } }
+    return true
+}
+
+class Panel extends parts.Part {
+    var field: ui.TextInput = ui.TextInput(0, 0, 0, 0)
+    // Wants a menu, a color for a value, the focus for a field, or says something.
+    // The field that a menu belongs to.
+    var spot: [Box] = []
+    var asked: events.Signal<[parts.Hit]> = events.Signal<[parts.Hit]>()
+    var tinted: events.Signal<Cell> = events.Signal<Cell>()
+    var focus: fn(ui.Control) = fn(control: ui.Control) {}
+    var told: events.Signal<String> = events.Signal<String>()
+    // Whether one long change is under way, such as a drag over a number.
+    var changing: Bool = false
+    protected var rows: [Row] = []
+    protected var scroll: Float = 0
+    private var folded: [String] = []
+    private var editing: Int = -1
+    private var editingCell: Int = 0
+    private var target: [Cell] = []
+    private var editingName: String = ""
+    private var before: String = ""
+    private var step: Int = 0
+    // The number that the pointer holds.
+    private var gripped: [Cell] = []
+    private var heldRow: Int = -1
+    private var heldCell: Int = -1
+    private var fromX: Float = 0
+    private var fromValue: Float = 0
+    private var unit: String = ""
+    private var bar: Float = -1
+    // Room for something above the rows that does not scroll.
+    protected var head: Float = 0
+
+    constructor(style: look.Look) {
+        super(style)
+        this.focusable = true
+        this.field.visible = false
+        this.field.maxBytes = 65536
+        this.field.skin = [parts.FlatSkin()]
+        this.field.submitted.connect(fn(value: String) { this.finish() })
+        this.add(this.field)
+    }
+    override fn holdsPointer() -> Bool { return true }
+    protected fn build() {}
+
+    protected fn row(kind: Int, label: String = "") -> Row {
+        let row = Row(kind, label)
+        this.rows.push(row)
+        return row
+    }
+    // Returns whether the part below the title is open.
+    protected fn title(name: String, icon: String = "", press: fn() = fn() {}) -> Bool {
+        let row = this.row(TITLE, name)
+        row.tall = 36
+        row.icon = icon
+        row.press = press
+        row.open = !collections.contains(this.folded, name)
+        return row.open
+    }
+    protected fn line(label: String, cells: [Cell]) -> Row { let row = this.row(LINE, label); row.cells = cells; return row }
+    protected fn say(text: String) -> Row { let row = this.row(WORDS, text); row.tall = 24; return row }
+    protected fn link(text: String, press: fn()) -> Row { let row = this.row(LINK, text); row.click = fn(area: Box) { press() }; return row }
+
+    private fn flow(row: Row, room: Float) -> [Box] {
+        let boxes: [Box] = []
+        var x = 0.0
+        var y = 0.0
+        for chip in row.chips {
+            let wide = this.look.noteWidth(chip.name) + 28
+            if x > 0 && x + wide > room { x = 0; y += 26 }
+            boxes.push(Box(x, y, wide, 22))
+            x += wide + 4
+        }
+        return boxes
+    }
+    protected fn fitChips() {
+        for row in this.rows {
+            if row.kind != CHIPS { continue }
+            row.tall = 28
+            for box in this.flow(row, this.width - 28) { row.tall = max(row.tall, box.y + 30) }
+        }
+    }
+    private fn topOf(index: Int) -> Float {
+        var y = this.y + this.head + 4 - this.scroll
+        for i in 0..index { y += this.rows[i].tall }
+        return y
+    }
+    private fn whole() -> Float { var sum = 16.0; for row in this.rows { sum += row.tall } return sum }
+    private fn room() -> Float { return max(1, this.height - this.head) }
+    private fn left(row: Row) -> Float { return match row.label { "" => 14 + row.indent, _ => floor(clamp(this.width * 0.36, 70, 120)) } }
+    protected fn cellBox(row: Row, index: Int, y: Float) -> Box {
+        let left = this.left(row)
+        let wide = this.width - left - 12 - match row.icon { "" => 0.0, _ => 24.0 }
+        var shares = 0.0
+        for cell in row.cells { shares += cell.share }
+        let part = (wide - (row.cells.length - 1) * 4) / max(0.01, shares)
+        var x = this.x + left
+        for i in 0..index { x += part * row.cells[i].share + 4 }
+        return Box(floor(x), y + 2, floor(part * row.cells[index].share), 24)
+    }
+    private fn endBox(row: Row, y: Float) -> Box { return Box(this.x + this.width - 34, y + match row.kind == TITLE { true => 9.0, false => (row.tall - 24) / 2 }, 24, 24) }
+    private fn textBox(cell: Cell, box: Box) -> Box {
+        let inset = match cell.kind == COLOR { true => 26.0, false => match cell.mark { "" => 6.0, "W" => 25.0, _ => 22.0 } }
+        return Box(box.x + inset, box.y, max(4, box.w - inset - 4), box.h)
+    }
+    private fn typed(cell: Cell) -> Bool { return cell.kind == TEXT || cell.kind == NUMBER || cell.kind == COLOR }
+
+    protected fn edit(row: Int, cell: Int) {
+        let own = this.rows[row].cells[cell]
+        this.editing = row
+        this.editingCell = cell
+        this.target = [own]
+        this.editingName = match this.rows[row].label { "" => own.mark, _ => this.rows[row].label }
+        this.before = own.value
+        this.field.value = own.value
+        this.field.placeholder = own.ghost
+        this.field.visible = true
+        let focus = this.focus
+        focus(this.field)
+        this.field.selectAll()
+    }
+    protected fn editNamed(label: String) {
+        for i in 0..this.rows.length { if this.rows[i].label == label && this.rows[i].cells.length > 0 && this.typed(this.rows[i].cells[0]) { this.edit(i, 0); return } }
+    }
+    // Keeps what was typed. A text that does not fit is dropped.
+    fn finish() {
+        if this.editing < 0 { return }
+        this.editing = -1
+        this.field.visible = false
+        let text = this.field.value
+        if text == this.before { return }
+        for cell in this.target { this.give(cell, text, this.before) }
+    }
+    private fn give(cell: Cell, text: String, old: String) {
+        var value = text
+        if cell.kind == NUMBER {
+            let clean = strings.trim(text)
+            let sign = match clean { "" => "", _ => substring(clean, 0, 1) }
+            // "+8" and "*2" count from the value before.
+            if sign == "+" || sign == "*" {
+                for base in amount(match old { "" => cell.ghost, _ => old }) { for by in amount(substring(clean, 1, clean.length - 1)) {
+                    value = numeral(match sign { "+" => base.0 + by.0, _ => base.0 * by.0 }) + base.1
+                } }
+            }
+            value = strings.replace(value, ",", ".")
+        }
+        let set = cell.set
+        if !set(value) { this.told.emit("${this.editingName} does not accept ${match text { "" => "an empty text", _ => text }}") }
+    }
+    fn busy() -> Bool { return this.editing >= 0 || this.gripped.length > 0 || this.bar >= 0 }
+    private fn turn(step: Int) {
+        let slots: [(Int, Int)] = []
+        var now = -1
+        let row = this.editing
+        let cell = this.editingCell
+        this.finish()
+        this.rows = []
+        this.build()
+        for i in 0..this.rows.length {
+            for k in 0..this.rows[i].cells.length {
+                if !this.typed(this.rows[i].cells[k]) { continue }
+                if i == row && k == cell { now = slots.length }
+                slots.push((i, k))
+            }
+        }
+        if slots.length == 0 { return }
+        let next = slots[(now + step + slots.length) % slots.length]
+        this.edit(next.0, next.1)
+        let y = this.topOf(next.0)
+        if y < this.y + this.head { this.scroll -= this.y + this.head - y } else if y + 34 > this.y + this.height { this.scroll += y + 34 - this.y - this.height }
+    }
+    override fn update() {
+        if this.editing >= 0 {
+            if pressed("escape") { input.claim("escape"); this.editing = -1; this.field.visible = false }
+            else if this.step != 0 { let step = this.step; this.step = 0; this.turn(step) }
+            // The field takes the letters of this frame first.
+            else if pressed("tab") { input.claim("tab"); this.step = match input.modifier("shift") { true => -1, false => 1 } }
+            else if !this.field.focused { this.finish() }
+            else { for cell in this.target { if cell.kind == NUMBER && (ui.typed("up") || ui.typed("down")) { this.nudge(cell, match ui.typed("up") { true => 1.0, false => -1.0 }) } } }
+        }
+        this.rows = []
+        this.build()
+        this.fitChips()
+        if this.hovered && mouseWheelY() != 0 && this.gripped.length == 0 { this.scroll -= mouseWheelY() * 60 }
+        this.slide()
+        this.scroll = clamp(this.scroll, 0, max(0, this.whole() - this.room()))
+        if this.editing >= this.rows.length || this.editing >= 0 && this.editingCell >= this.rows[this.editing].cells.length { this.finish() }
+        if this.editing >= 0 {
+            let row = this.rows[this.editing]
+            let cell = row.cells[this.editingCell]
+            let box = this.textBox(cell, this.cellBox(row, this.editingCell, this.topOf(this.editing)))
+            this.field.place(box.x - 4, box.y, box.w + 6, box.h)
+        }
+        if this.gripped.length > 0 { this.drag() } else if this.bar < 0 { this.point() }
+    }
+    private fn barBox() -> Box {
+        let whole = this.whole()
+        let room = this.room()
+        if whole <= room { return Box(0, 0, 0, 0) }
+        let length = max(24, room * room / whole)
+        return Box(this.x + this.width - 7, this.y + this.head + this.scroll / (whole - room) * (room - length), 5, length)
+    }
+    private fn slide() {
+        if this.bar < 0 {
+            let box = this.barBox()
+            if pressed("mouse1") && this.hovered && box.w > 0 && Box(box.x - 2, box.y, 10, box.h).contains(mouseX(), mouseY()) { this.bar = mouseY() - box.y }
+            return
+        }
+        if !down("mouse1") { this.bar = -1; return }
+        let whole = this.whole()
+        let room = this.room()
+        this.scroll = (mouseY() - this.bar - this.y - this.head) / max(1, room - max(24, room * room / whole)) * (whole - room)
+    }
+    private fn nudge(cell: Cell, by: Float) {
+        let factor = match input.modifier("shift") { true => 10.0, false => 1.0 }
+        var start = (0.0, "")
+        for item in amount(match this.field.value { "" => cell.ghost, _ => this.field.value }) { start = item }
+        let text = numeral(clamp(start.0 + by * cell.step * factor, cell.least, cell.most)) + start.1
+        let set = cell.set
+        if set(text) { this.field.value = text; this.field.selectAll(); this.before = text }
+    }
+    private fn drag() {
+        let cell = this.gripped[0]
+        let by = mouseX() - this.fromX
+        if !this.changing && abs(by) > 3 { this.changing = true; this.fromX = mouseX(); return }
+        if this.changing {
+            var factor = 0.5
+            var grain = cell.step
+            if input.modifier("shift") { factor = 5 }
+            if input.modifier("alt") { factor = 0.1; grain = cell.step * 0.1 }
+            let value = clamp(floor((this.fromValue + by * factor * cell.step) / grain + 0.5) * grain, cell.least, cell.most)
+            let set = cell.set
+            _ = set(numeral(value) + this.unit)
+        }
+        if down("mouse1") { return }
+        let row = this.heldRow
+        let index = this.heldCell
+        let moved = this.changing
+        this.gripped = []
+        this.changing = false
+        if !moved && row < this.rows.length && index < this.rows[row].cells.length && index >= 0 { this.edit(row, index) }
+    }
+    private fn grip(cell: Cell, row: Int, index: Int) {
+        this.gripped = [cell]
+        this.heldRow = row
+        this.heldCell = index
+        this.fromX = mouseX()
+        this.fromValue = 0
+        this.unit = ""
+        for item in amount(match cell.value { "" => cell.ghost, _ => cell.value }) { this.fromValue = item.0; this.unit = item.1 }
+        this.changing = false
+    }
+    private fn choose(cell: Cell) {
+        let hits: [parts.Hit] = []
+        for option in cell.options { hits.push(parts.Hit(option.name, "", match option.value == cell.value { true => "✓", false => "" }, fn() { let set = cell.set; _ = set(option.value) })) }
+        this.asked.emit(hits)
+    }
+    private fn point() {
+        let right = pressed("mouse3")
+        if !this.hovered || !pressed("mouse1") && !right || mouseY() < this.y + this.head { return }
+        var y = this.y + this.head + 4 - this.scroll
+        for i in 0..this.rows.length {
+            let row = this.rows[i]
+            let area = Box(this.x, y, this.width, row.tall)
+            if !area.contains(mouseX(), mouseY()) { y += row.tall; continue }
+            for k in 0..row.cells.length {
+                let cell = row.cells[k]
+                let box = this.cellBox(row, k, y)
+                if !box.contains(mouseX(), mouseY()) || right { continue }
+                if i == this.editing && k == this.editingCell { return }
+                this.finish()
+                let set = cell.set
+                if cell.kind == CHECK { _ = set(match cell.value { "true" => "false", _ => "true" }) }
+                else if cell.kind == CHOICE { this.spot = [box]; this.choose(cell) }
+                else if cell.kind == ICONS {
+                    let index = int(clamp(floor((mouseX() - box.x) / (box.w / cell.options.length)), 0, cell.options.length - 1))
+                    let value = cell.options[index].value
+                    _ = set(match value == cell.value { true => "", false => value })
+                } else if cell.kind == COLOR && mouseX() < box.x + 24 { this.tinted.emit(cell) }
+                else if cell.kind == NUMBER { this.grip(cell, i, k) }
+                else { this.edit(i, k) }
+                return
+            }
+            this.finish()
+            if row.icon != "" && this.endBox(row, y).contains(mouseX(), mouseY()) { let press = row.press; press(); return }
+            if row.kind == TITLE && !right {
+                if row.open { this.folded.push(row.label) } else { this.folded = collections.filter(this.folded, fn(name: String) -> Bool { return name != row.label }) }
+            }
+            if row.kind == LINK && !right { let click = row.click; click(area) }
+            if row.kind == CHIPS {
+                let boxes = this.flow(row, this.width - 28)
+                for k in 0..boxes.length { if Box(this.x + 14 + boxes[k].x, y + 3 + boxes[k].y, boxes[k].w, boxes[k].h).contains(mouseX(), mouseY()) { let pick = row.pick; pick(row.chips[k].value); return } }
+            }
+            // The name of a single number drags it, too.
+            if row.kind == LINE && !right && row.cells.length == 1 && row.cells[0].kind == NUMBER { this.grip(row.cells[0], i, -1) }
+            if row.kind == OWN { let click = row.click; click(area) }
+            return
+        }
+        this.finish()
+    }
+    // Whether the pointer is on something to drag sideways, for its shape.
+    fn drags() -> Bool {
+        if this.changing { return true }
+        if !this.hovered || this.editing >= 0 { return false }
+        var y = this.y + this.head + 4 - this.scroll
+        for row in this.rows {
+            if mouseY() >= y && mouseY() < y + row.tall && mouseY() > this.y + this.head {
+                for k in 0..row.cells.length { if row.cells[k].kind == NUMBER && this.cellBox(row, k, y).contains(mouseX(), mouseY()) { return true } }
+                return row.kind == LINE && row.cells.length == 1 && row.cells[0].kind == NUMBER && mouseX() < this.x + this.left(row)
+            }
+            y += row.tall
+        }
+        return false
+    }
+
+    override fn draw() {
+        let c = this.look.colors
+        look.fill(this.x, this.y, this.width, this.height, c.side)
+        look.fill(this.x, this.y, 1, this.height, c.line)
+        gfx.push()
+        gfx.clip(this.x, this.y + this.head, this.width, this.room())
+        var y = floor(this.y + this.head + 4 - this.scroll)
+        for i in 0..this.rows.length {
+            let row = this.rows[i]
+            if y + row.tall > this.y + this.head && y < this.y + this.height { this.paint(row, i, y) }
+            y += row.tall
+        }
+        let box = this.barBox()
+        if box.w > 0 && (this.hovered || this.bar >= 0) { gfx.roundedRect(box.x, box.y, 4, box.h, 2, gfx.Color(match this.bar >= 0 { true => c.faint, false => c.strong })) }
+        gfx.pop()
+    }
+    private fn paint(row: Row, index: Int, y: Float) {
+        let c = this.look.colors
+        let area = Box(this.x + 1, y, this.width - 1, row.tall)
+        let over = this.over(area) && mouseY() > this.y + this.head
+        if row.kind == TITLE {
+            if index > 0 { look.fill(area.x, y + 5, area.w, 1, c.line) }
+            look.icon(match row.open { true => "down", false => "right" }, this.x + 8, y + 14, 12, match over { true => c.text, false => c.faint })
+            this.look.note(row.label, this.x + 24, y + 8, row.tall - 10, match over { true => c.text, false => c.muted })
+        } else if row.kind == WORDS { this.look.note(this.look.cutNote(row.label, this.width - 28 - row.indent), this.x + 14 + row.indent, y, row.tall, match row.tone >= 0 { true => row.tone, false => c.faint }) }
+        else if row.kind == LINK {
+            if over { gfx.roundedRect(this.x + 8, y + 1, this.width - 20, row.tall - 2, 4, gfx.Color(c.hover)) }
+            var left = this.x + 14 + row.indent
+            if row.note != "" { look.icon(row.note, left, floor(y + (row.tall - 14) / 2), 14, match over { true => c.text, false => c.muted }); left += 21 }
+            this.look.write(this.look.cut(row.label, this.x + this.width - left - 16), left, y, row.tall, match over { true => c.text, false => c.muted })
+        } else if row.kind == CHIPS {
+            let boxes = this.flow(row, this.width - 28)
+            for i in 0..boxes.length {
+                let box = Box(this.x + 14 + boxes[i].x, y + 3 + boxes[i].y, boxes[i].w, boxes[i].h)
+                let near = this.over(box)
+                gfx.roundedRect(box.x, box.y, box.w, box.h, 4, gfx.Color(match near { true => c.press, false => c.chosen }))
+                this.look.note(row.chips[i].name, box.x + 8, box.y, box.h, c.text)
+                look.icon(match row.chips[i].icon { "" => "close", _ => row.chips[i].icon }, box.x + box.w - 17, box.y + 5, 12, match near { true => c.text, false => c.faint })
+            }
+        } else if row.kind == OWN { let paint = row.paint; paint(area) }
+        else {
+            let room = this.left(row) - 20 - row.indent
+            let ink = match row.tone >= 0 { true => row.tone, false => match row.struck { true => c.faint, false => c.muted } }
+            let name = this.look.cutNote(row.label, room)
+            this.look.note(name, this.x + 14 + row.indent, y, 28, ink)
+            if row.struck { look.fill(this.x + 14 + row.indent, y + 14, this.look.noteWidth(name), 1, c.faint) }
+            for k in 0..row.cells.length { this.paintCell(row, row.cells[k], this.cellBox(row, k, y), this.editing == index && this.editingCell == k) }
+        }
+        if row.icon != "" {
+            let box = this.endBox(row, y)
+            let near = this.over(box)
+            if near { gfx.roundedRect(box.x, box.y, box.w, box.h, 4, gfx.Color(c.press)) }
+            if near || row.kind == TITLE || over { look.icon(row.icon, box.x + 5, box.y + 5, 14, match near { true => c.text, false => c.muted }) }
+        }
+    }
+    private fn paintCell(row: Row, cell: Cell, box: Box, active: Bool) {
+        let c = this.look.colors
+        let near = this.over(box) && this.gripped.length == 0
+        if cell.kind == CHECK {
+            let on = match cell.value { "" => cell.ghost, _ => cell.value } == "true"
+            let ink = match on { true => match cell.value { "" => c.strong, _ => c.accent }, false => c.page }
+            gfx.roundedRect(box.x, box.y + 4, 16, 16, 4, gfx.Color(ink))
+            gfx.outline(box.x, box.y + 4, 16, 16, 1, gfx.Color(match on { true => ink, false => match near { true => c.faint, false => c.strong } }), 4)
+            if on { look.icon("check", box.x + 1, box.y + 5, 14, c.frame) }
+            return
+        }
+        if cell.kind == ICONS {
+            gfx.roundedRect(box.x, box.y, box.w, box.h, 5, gfx.Color(c.page))
+            gfx.outline(box.x, box.y, box.w, box.h, 1, gfx.Color(c.line), 5)
+            let wide = box.w / cell.options.length
+            for i in 0..cell.options.length {
+                let own = Box(floor(box.x + i * wide), box.y, floor(wide), box.h)
+                let option = cell.options[i]
+                let lit = option.value == cell.value
+                let faint = cell.value == "" && option.value == cell.ghost
+                if lit || faint { gfx.roundedRect(own.x + 2, own.y + 2, own.w - 4, own.h - 4, 4, gfx.Color(c.press)) }
+                let ink = match lit { true => c.accent, false => match this.over(own) { true => c.text, false => match faint { true => c.muted, false => c.faint } } }
+                if option.icon != "" { look.icon(option.icon, floor(own.x + (own.w - 14) / 2), own.y + 5, 14, ink) }
+                else { this.look.note(option.name, floor(own.x + (own.w - this.look.noteWidth(option.name)) / 2), own.y, own.h, ink) }
+            }
+            return
+        }
+        gfx.roundedRect(box.x, box.y, box.w, box.h, 5, gfx.Color(c.page))
+        let gripped = this.gripped.length > 0 && this.gripped[0].mark == cell.mark && this.changing && this.heldRow < this.rows.length && this.rows[this.heldRow] == row
+        gfx.outline(box.x, box.y, box.w, box.h, 1, gfx.Color(match active || gripped { true => c.accent, false => match near { true => c.strong, false => c.line } }), 5)
+        let text = this.textBox(cell, box)
+        if cell.kind == COLOR {
+            let shown = match cell.tint { "" => match cell.value { "" => cell.ghost, _ => cell.value }, _ => cell.tint }
+            swatch(Box(box.x + 5, box.y + 5, 14, 14), shown, c)
+        } else if cell.mark != "" {
+            if cell.mark.length > 2 { look.icon(cell.mark, box.x + 4, box.y + 6, 12, c.faint) } else { this.look.note(cell.mark, box.x + 7, box.y, box.h, c.faint) }
+        }
+        if active { return }
+        var room = text.w - 4
+        if cell.kind == CHOICE { room -= 14; look.icon("down", box.x + box.w - 17, box.y + 6, 12, c.muted) }
+        var shown = match cell.value { "" => cell.ghost, _ => cell.value }
+        for option in cell.options { if cell.kind == CHOICE && option.value == shown { shown = option.name } }
+        let ink = match row.struck { true => c.faint, false => match cell.value { "" => c.faint, _ => c.text } }
+        if cell.mono { this.look.code(shown, text.x, text.y, text.w, text.h, ink) } else { this.look.write(this.look.cut(strings.replace(shown, "\n", " "), room), text.x, text.y, text.h, ink) }
+    }
+}
+
+// A small area with a color, over a pattern if light comes through.
+fn swatch(box: Box, text: String, c: look.Palette) {
+    if !isColor(text) {
+        gfx.roundedRect(box.x, box.y, box.w, box.h, 3, gfx.Color(c.hover))
+        gfx.thickLine(box.x + 2, box.y + box.h - 2, box.x + box.w - 2, box.y + 2, 1, gfx.Color(c.faint))
+        gfx.outline(box.x, box.y, box.w, box.h, 1, gfx.Color(c.strong), 3)
+        return
+    }
+    let color = gfx.hex(full(text))
+    if color.alpha < 1 {
+        gfx.roundedRect(box.x, box.y, box.w, box.h, 3, gfx.Color(0xffffff))
+        look.fill(box.x + box.w / 2, box.y + 1, box.w / 2 - 1, box.h / 2 - 1, 0xb0b0b0)
+        look.fill(box.x + 1, box.y + box.h / 2, box.w / 2 - 1, box.h / 2 - 1, 0xb0b0b0)
+    }
+    gfx.roundedRect(box.x, box.y, box.w, box.h, 3, color)
+    gfx.outline(box.x, box.y, box.w, box.h, 1, gfx.Color(c.text, 0.22), 3)
+}
+fn full(text: String) -> String {
+    if text.length != 4 { return text }
+    let letter = fn(i: Int) -> String { return substring(text, i, 1) }
+    return "#" + letter(1) + letter(1) + letter(2) + letter(2) + letter(3) + letter(3)
+}
+
+private fn around(value: Float, size: Float) -> Float { return value - floor(value / size) * size }
+private fn hued(hue: Float) -> gfx.Color {
+    let part = fn(shift: Float) -> Float { let k = around(shift + hue / 60, 6); return 1 - max(0, min(1, min(k, 4 - k))) }
+    return gfx.rgba(part(5) * 255, part(3) * 255, part(1) * 255, 1)
+}
+private fn digits(value: Float) -> String {
+    let whole = int(clamp(floor(value + 0.5), 0, 255))
+    return substring("0123456789abcdef", whole / 16, 1) + substring("0123456789abcdef", whole % 16, 1)
+}
+
+// Picks a color beside the value that it is for.
+class Picker extends parts.Part {
+    var field: ui.TextInput = ui.TextInput(0, 0, 0, 0)
+    var closed: events.Signal<Bool> = events.Signal<Bool>()
+    var changing: Bool = false
+    private var cell: [Cell] = []
+    private var names: [Option] = []
+    private var hue: Float = 0
+    private var rich: Float = 0
+    private var light: Float = 0
+    private var alpha: Float = 1
+    private var gripped: String = ""
+    private var waiting: Bool = false
+    private var atX: Float = 0
+    private var atY: Float = 0
+    private var first: Int = 0
+
+    constructor(style: look.Look) {
+        super(style)
+        this.visible = false
+        this.modal = true
+        this.focusable = true
+        this.field.maxBytes = 200
+        this.field.skin = [parts.FlatSkin()]
+        this.field.submitted.connect(fn(value: String) { input.claim("enter"); if isColor(strings.trim(value)) { this.take(strings.trim(value)) } this.give(strings.trim(value)); this.close() })
+        this.add(this.field)
+    }
+    // `names` are colors with a name, such as the variables of a style sheet.
+    fn open(cell: Cell, x: Float, y: Float, names: [Option]) {
+        this.cell = [cell]
+        this.names = names
+        this.atX = x
+        this.atY = y
+        this.first = 0
+        this.gripped = ""
+        this.waiting = true
+        this.visible = true
+        let now = match cell.tint { "" => match cell.value { "" => cell.ghost, _ => cell.value }, _ => cell.tint }
+        this.take(match isColor(now) { true => now, false => "#ffffff" })
+        this.field.value = match cell.value { "" => this.text(), _ => cell.value }
+    }
+    fn close() { this.visible = false; this.changing = false; this.closed.emit(true) }
+    private fn take(text: String) {
+        let color = gfx.hex(full(text))
+        let r = color.red() / 255.0
+        let g = color.green() / 255.0
+        let b = color.blue() / 255.0
+        let high = max(r, max(g, b))
+        let low = min(r, min(g, b))
+        let span = high - low
+        if span > 0 {
+            this.hue = 60 * match high == r { true => around((g - b) / span + 6, 6), false => match high == g { true => (b - r) / span + 2, false => (r - g) / span + 4 } }
+        }
+        this.rich = match high > 0 { true => span / high, false => 0 }
+        this.light = high
+        this.alpha = color.alpha
+    }
+    private fn color() -> gfx.Color {
+        let pure = hued(this.hue)
+        let mix = fn(part: Int) -> Float { return (255 + (part - 255) * this.rich) * this.light }
+        return gfx.rgba(mix(pure.red()), mix(pure.green()), mix(pure.blue()), this.alpha)
+    }
+    private fn text() -> String {
+        let color = this.color()
+        return "#" + digits(color.red()) + digits(color.green()) + digits(color.blue()) + match this.alpha < 0.998 { true => digits(this.alpha * 255), false => "" }
+    }
+    private fn give(text: String) { for cell in this.cell { let set = cell.set; _ = set(text) } }
+    private fn many() -> Int { return int(min(this.names.length, 6)) }
+    private fn frame() -> Box {
+        let tall = 232.0 + match this.names.length { 0 => 0.0, _ => 10 + this.many() * 24.0 }
+        let left = match this.atX - 256 > this.x + 4 { true => this.atX - 256, false => this.atX + 10 }
+        return Box(floor(clamp(left, this.x + 4, max(this.x + 4, this.x + this.width - 248))), floor(clamp(this.atY - 40, this.y + 4, max(this.y + 4, this.y + this.height - tall - 4))), 244, tall)
+    }
+    private fn field2(box: Box) -> Box { return Box(box.x + 12, box.y + 12, 220, 130) }
+    override fn arrange() { let box = this.frame(); this.field.place(box.x + 44, box.y + 196, 186, 24) }
+    override fn update() {
+        if pressed("escape") { input.claim("escape"); this.close(); return }
+        if this.waiting { this.waiting = down("mouse1"); return }
+        let box = this.frame()
+        let plane = this.field2(box)
+        if pressed("mouse1") {
+            if !box.contains(mouseX(), mouseY()) { this.close(); return }
+            if plane.contains(mouseX(), mouseY()) { this.gripped = "plane" }
+            else if Box(plane.x, plane.y + 138, 220, 14).contains(mouseX(), mouseY()) { this.gripped = "hue" }
+            else if Box(plane.x, plane.y + 160, 220, 14).contains(mouseX(), mouseY()) { this.gripped = "alpha" }
+            else if mouseY() > box.y + 234 {
+                let index = this.first + int(floor((mouseY() - box.y - 234) / 24))
+                if index < this.names.length { this.give(this.names[index].value); this.close() }
+                return
+            }
+        }
+        if box.contains(mouseX(), mouseY()) { this.first = int(clamp(this.first - mouseWheelY(), 0, max(0, this.names.length - this.many()))) }
+        if this.gripped == "" { return }
+        this.changing = true
+        let across = clamp((mouseX() - plane.x) / plane.w, 0, 1)
+        if this.gripped == "plane" { this.rich = across; this.light = 1 - clamp((mouseY() - plane.y) / plane.h, 0, 1) }
+        if this.gripped == "hue" { this.hue = across * 359.9 }
+        if this.gripped == "alpha" { this.alpha = across }
+        if this.field.value != this.text() { this.field.value = this.text(); this.give(this.text()) }
+        if !down("mouse1") { this.gripped = ""; this.changing = false }
+    }
+    override fn draw() {
+        let c = this.look.colors
+        let box = this.frame()
+        parts.above(box, c)
+        let plane = this.field2(box)
+        let shape = gfx.Path().rectangle(plane.x, plane.y, plane.w, plane.h, 4)
+        shape.fillWith(gfx.linear(plane.x, 0, plane.x + plane.w, 0).add(0, gfx.Color(0xffffff)).add(1, hued(this.hue)))
+        shape.fillWith(gfx.linear(0, plane.y, 0, plane.y + plane.h).add(0, gfx.Color(0, 0)).add(1, gfx.Color(0)))
+        let spot = Vec2(plane.x + this.rich * plane.w, plane.y + (1 - this.light) * plane.h)
+        let solid = this.color()
+        gfx.disk(spot.x, spot.y, 6, gfx.Color(solid.rgb))
+        gfx.ring(spot.x, spot.y, 6, 2, gfx.Color(0xffffff))
+        let rainbow = gfx.linear(plane.x, 0, plane.x + 220, 0)
+        for i in 0..7 { rainbow.add(i / 6.0, hued(i * 60.0)) }
+        gfx.Path().rectangle(plane.x, plane.y + 139, 220, 12, 6).fillWith(rainbow)
+        gfx.disk(plane.x + 6 + this.hue / 360 * 208, plane.y + 145, 6, gfx.Color(hued(this.hue).rgb))
+        gfx.ring(plane.x + 6 + this.hue / 360 * 208, plane.y + 145, 6, 2, gfx.Color(0xffffff))
+        gfx.push()
+        gfx.mask(gfx.Path().rectangle(plane.x, plane.y + 161, 220, 12, 6))
+        look.fill(plane.x, plane.y + 161, 220, 12, 0xffffff)
+        for i in 0..37 { look.fill(plane.x + i * 6, plane.y + 161 + i % 2 * 6, 6, 6, 0xc0c0c0) }
+        gfx.pop()
+        gfx.Path().rectangle(plane.x, plane.y + 161, 220, 12, 6).fillWith(gfx.linear(plane.x, 0, plane.x + 220, 0).add(0, gfx.Color(solid.rgb, 0)).add(1, gfx.Color(solid.rgb)))
+        gfx.ring(plane.x + 6 + this.alpha * 208, plane.y + 167, 6, 2, gfx.Color(0xffffff))
+        swatch(Box(box.x + 12, box.y + 196, 24, 24), this.text(), c)
+        gfx.roundedRect(this.field.x - 2, this.field.y, this.field.width + 4, 24, 5, gfx.Color(c.page))
+        gfx.outline(this.field.x - 2, this.field.y, this.field.width + 4, 24, 1, gfx.Color(match this.field.focused { true => c.accent, false => c.line }), 5)
+        if this.names.length == 0 { return }
+        look.fill(box.x + 1, box.y + 230, box.w - 2, 1, c.line)
+        for i in 0..this.many() {
+            let item = this.names[this.first + i]
+            let row = Box(box.x + 6, box.y + 234 + i * 24, box.w - 12, 24)
+            if row.contains(mouseX(), mouseY()) { gfx.roundedRect(row.x, row.y, row.w, row.h, 4, gfx.Color(c.press)) }
+            swatch(Box(row.x + 7, row.y + 5, 14, 14), item.icon, c)
+            this.look.write(this.look.cut(item.name, 120), row.x + 30, row.y, row.h, c.text)
+            this.look.note(item.icon, row.x + row.w - 8 - this.look.noteWidth(item.icon), row.y, row.h, c.faint)
+        }
+    }
+}

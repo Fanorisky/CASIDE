@@ -1,0 +1,865 @@
+namespace canvas
+// The surface where a page is drawn, chosen, moved and resized.
+import book
+import collections
+import game
+import game.events as events
+import game.graphics as gfx
+import game.input as input
+import game.ui as ui
+import look
+import panels
+import parts
+import strings
+
+const HEAD = 34
+
+fn iconOf(tag: String) -> String {
+    return match tag {
+        "column" => "column"
+        "row" => "row"
+        "grid" => "grid"
+        "panel" => "panel"
+        "card" => "panel"
+        "frame" => "panel"
+        "scroll" => "split"
+        "split" => "split"
+        "label" => "letter"
+        "heading" => "letter"
+        "link" => "link"
+        "button" => "button"
+        "input" => "input"
+        "area" => "input"
+        "number" => "input"
+        "date" => "input"
+        "field" => "input"
+        "checkbox" => "box"
+        "radio" => "box"
+        "switch" => "switch"
+        "toggle-group" => "switch"
+        "stepper" => "switch"
+        "slider" => "slider"
+        "range" => "slider"
+        "tabs" => "tabs"
+        "tab-view" => "tabs"
+        "page" => "tabs"
+        "progress" => "bar"
+        "meter" => "bar"
+        "cooldown" => "bar"
+        "image" => "picture"
+        "list" => "list"
+        "tree" => "list"
+        "table" => "grid"
+        "dropdown" => "list"
+        "item" => "dot"
+        "space" => "space"
+        "desk" => "screens"
+        "window" => "panel"
+        "template" => "part"
+        _ => "part"
+    }
+}
+
+private class Button {
+    var icon: String
+    var label: String
+    var hint: String
+    var run: fn(Box)
+    var lit: Bool = false
+    var on: Bool = true
+    var menu: Bool = false
+    var box: Box = Box(0, 0, 0, 0)
+}
+// Where a moved element would go: into a box, before the child with a number.
+private class Target {
+    var key: String
+    var index: Int
+    var line: Box
+    var around: Box
+    // At any place of a panel, not in a line.
+    var free: Bool = false
+}
+
+class Canvas extends parts.Part {
+    var books: [book.Book] = []
+    var told: events.Signal<String> = events.Signal<String>()
+    var menued: events.Signal<(Vec2, [parts.Hit])> = events.Signal<(Vec2, [parts.Hit])>()
+    var asked: events.Signal<Bool> = events.Signal<Bool>()
+    // Someone wants to change the words of the chosen element, or to see the line with the mistake.
+    var worded: events.Signal<Bool> = events.Signal<Bool>()
+    var broken: events.Signal<Bool> = events.Signal<Bool>()
+    var skins: events.Signal<Vec2> = events.Signal<Vec2>()
+    var screens: events.Signal<Vec2> = events.Signal<Vec2>()
+    // An element from the list that the pointer carries.
+    var bringing: [String] = []
+    private var bar: [Button] = []
+    private var panning: Bool = false
+    private var lastX: Float = 0
+    private var lastY: Float = 0
+    // "", "press", "move", "place", "size" or "mark".
+    private var doing: String = ""
+    private var board: [book.Board] = []
+    private var startX: Float = 0
+    private var startY: Float = 0
+    private var origin: Box = Box(0, 0, 0, 0)
+    private var offset: Vec2 = Vec2()
+    private var side: Int = 0
+    private var twice: Bool = false
+    private var again: String = ""
+    private var target: [Target] = []
+    private var lines: [Box] = []
+    private var tapped: Float = 1
+    private var copied: [String] = []
+    private var still: Float = 0
+
+    constructor(style: look.Look) { super(style); this.focusable = true }
+    override fn holdsPointer() -> Bool { return true }
+    override fn keepsFocus() -> Bool { return true }
+    fn adjusting() -> Bool { return this.doing == "place" || this.doing == "size" }
+    fn grabbing() -> Bool { return this.panning }
+    // The shape of the pointer over a handle.
+    fn shape() -> String {
+        if this.panning { return "move" }
+        if this.doing == "size" { return match this.side { 1 => "resize-x", 2 => "resize-y", _ => "resize-down" } }
+        if this.doing != "" || !this.hovered { return "default" }
+        for item in this.books { return match this.handleAt(item) { 1 => "resize-x", 2 => "resize-y", 3 => "resize-down", _ => "default" } }
+        return "default"
+    }
+
+    private fn area() -> Box { return Box(this.x, this.y + HEAD, this.width, max(1, this.height - HEAD)) }
+    private fn inside() -> Bool { return this.hovered && this.area().contains(mouseX(), mouseY()) }
+    private fn onScreen(b: book.Book, board: book.Board, box: Box) -> Box {
+        let area = this.area()
+        return Box(area.x + (board.x + box.x - b.x) * b.zoom, area.y + (board.y + box.y - b.y) * b.zoom, box.w * b.zoom, box.h * b.zoom)
+    }
+    private fn pointIn(b: book.Book, board: book.Board) -> Vec2 {
+        let area = this.area()
+        return Vec2(b.x + (mouseX() - area.x) / b.zoom - board.x, b.y + (mouseY() - area.y) / b.zoom - board.y)
+    }
+    private fn boardUnder(b: book.Book) -> [book.Board] {
+        for board in b.boards {
+            let point = this.pointIn(b, board)
+            if point.x >= 0 && point.y >= 0 && point.x < board.screen.width && point.y < board.screen.height { return [board] }
+        }
+        return []
+    }
+    private fn zooms() -> [Float] { return [0.1, 0.17, 0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 12, 16] }
+    fn frame(b: book.Book, what: Box) {
+        let area = this.area()
+        let fits = min((area.w - 64) / max(1, what.w), (area.h - 84) / max(1, what.h))
+        b.zoom = 0.1
+        for zoom in this.zooms() { if zoom <= fits { b.zoom = zoom } }
+        b.x = what.x + what.w / 2 - area.w / 2 / b.zoom
+        b.y = what.y + what.h / 2 - (area.h + 8) / 2 / b.zoom
+    }
+    fn frameAll(b: book.Book) {
+        var wide = 0.0
+        var tall = 0.0
+        for board in b.boards { wide = max(wide, board.x + board.screen.width); tall = max(tall, board.y + board.screen.height) }
+        this.frame(b, Box(0, 0, wide, tall))
+    }
+    fn frameChosen(b: book.Book) {
+        for board in b.boards { for key in b.chosen { for box in board.boxOf(key) { this.frame(b, Box(board.x + box.x, board.y + box.y, box.w, box.h)); return } } }
+        this.frameAll(b)
+    }
+    fn zoomTo(b: book.Book, zoom: Float, x: Float, y: Float) {
+        let area = this.area()
+        b.x += (x - area.x) / b.zoom - (x - area.x) / zoom
+        b.y += (y - area.y) / b.zoom - (y - area.y) / zoom
+        b.zoom = zoom
+    }
+    fn zoomBy(step: Int) {
+        let inside = this.inside()
+        let area = this.area()
+        for b in this.books {
+            var index = 0
+            for i in 0..this.zooms().length { if this.zooms()[i] <= b.zoom + 0.001 { index = i } }
+            this.zoomTo(b, this.zooms()[int(clamp(index + step, 0, this.zooms().length - 1))], match inside { true => mouseX(), false => area.x + area.w / 2 }, match inside { true => mouseY(), false => area.y + area.h / 2 })
+        }
+    }
+
+    // The bar above
+    private fn buttons(b: book.Book) -> [Button] {
+        let list: [Button] = []
+        let menu = fn(icon: String, label: String, hint: String, run: fn(Box)) -> Button { let made = Button(icon, label, hint, run); made.menu = true; list.push(made); return made }
+        _ = menu("screens", match b.screens.length { 1 => b.screens[0].name, _ => "${b.screens.length} screens" }, "Show the page on other screens", fn(box: Box) { this.screens.emit(Vec2(box.x, box.y + box.h)) })
+        let skin = match b.styles.length { 0 => "No style", _ => strings.replace(b.styles[b.styles.length - 1].name, ".style", "") }
+        _ = menu("brush", skin, "Show another style sheet", fn(box: Box) { this.skins.emit(Vec2(box.x, box.y + box.h)) })
+        let state = match b.state { -1 => "Normal", 1 => "Hover", 3 => "Press", 4 => "Focus", 8 => "Disabled", _ => "Checked" }
+        let states = menu("pointer", state, "Show a state of the chosen element", fn(box: Box) {
+            let hits: [parts.Hit] = []
+            for item in [("Normal", -1), ("Hover", 1), ("Press", 3), ("Focus", 4), ("Checked", 16), ("Disabled", 8)] {
+                hits.push(parts.Hit(item.0, "", match b.state == item.1 { true => "✓", false => "" }, fn() { b.state = item.1; b.touch() }))
+            }
+            this.menued.emit((Vec2(box.x, box.y + box.h), hits))
+        })
+        states.on = b.chosen.length > 0
+        states.lit = b.state != -1
+        let names = b.templates()
+        if names.length > 0 {
+            _ = menu("part", match b.template { "" => "Page", _ => b.template }, "Show the page or one of its templates", fn(box: Box) {
+                let hits = [parts.Hit("Page", "", match b.template { "" => "✓", _ => "" }, fn() { b.template = ""; b.choose([]) })]
+                for name in names { hits.push(parts.Hit(name, "", match b.template == name { true => "✓", false => "" }, fn() { b.template = name; b.choose([]) })) }
+                this.menued.emit((Vec2(box.x, box.y + box.h), hits))
+            })
+        }
+        let play = Button(match b.moves { true => "pause", false => "play" }, "", match b.moves { true => "Stop the animations", false => "Play the animations" }, fn(box: Box) { b.moves = !b.moves; b.touch() })
+        play.lit = b.moves
+        list.push(play)
+        let guides = Button("frame", "", "Show padding and spacing (G)", fn(box: Box) { b.guides = !b.guides })
+        guides.lit = b.guides
+        list.push(guides)
+        var x = this.x + 8
+        for item in list {
+            var wide = 26.0
+            if item.label != "" { wide = 32 + this.look.width(item.label) + match item.menu { true => 18.0, false => 6.0 } }
+            item.box = Box(x, this.y + 4, wide, 26)
+            x += wide + 2
+        }
+        let zoom = Button("", "${int(floor(b.zoom * 100 + 0.5))}%", "Zoom (+ and -)", fn(box: Box) {
+            let area = this.area()
+            let hits = [parts.Hit("Everything", "", "1", fn() { this.frameAll(b) }), parts.Hit("The chosen element", "", "2", fn() { this.frameChosen(b) })]
+            for part in [50, 100, 200, 400] { hits.push(parts.Hit("${part}%", "", match part { 100 => "0", _ => "" }, fn() { this.zoomTo(b, part / 100.0, area.x + area.w / 2, area.y + area.h / 2) })) }
+            this.menued.emit((Vec2(box.x, box.y + box.h), hits))
+        })
+        zoom.menu = true
+        let wide = this.look.width(zoom.label) + 30
+        if this.x + this.width - wide - 8 > x { zoom.box = Box(this.x + this.width - wide - 8, this.y + 4, wide, 26); list.push(zoom) }
+        return list
+    }
+
+    // Finding things
+    private fn nodeUnder(b: book.Book, board: book.Board, only: fn(String, panels.Element) -> Bool) -> String {
+        let point = this.pointIn(b, board)
+        var i = board.nodes.length
+        while i > 0 {
+            i -= 1
+            let item = board.nodes[i]
+            if !book.around(item.1.control).contains(point.x, point.y) || !book.visible(item.1) || !this.shows(item.1, point) { continue }
+            for e in b.at(item.0) { if only(item.0, e) { return item.0 } }
+        }
+        return ""
+    }
+    // Lists hide what scrolled out of them.
+    private fn shows(node: panels.Node, point: Vec2) -> Bool {
+        for outer in node.above {
+            for item in node.page.nodeOf(outer) {
+                if strings.contains(" list scroll table tree ", " ${item.tag} ") && !book.around(item.control).contains(point.x, point.y) { return false }
+                return this.shows(item, point)
+            }
+        }
+        return true
+    }
+    private fn handles(b: book.Book) -> [(Int, Box)] {
+        let result: [(Int, Box)] = []
+        if b.chosen.length != 1 || b.boards.length == 0 || b.draft.problem != "" { return result }
+        let board = match this.board.length > 0 && collections.contains(b.boards, this.board[0]) { true => this.board[0], false => b.boards[0] }
+        for own in board.boxOf(b.chosen[0]) {
+            let box = this.onScreen(b, board, own)
+            if box.w < 12 && box.h < 12 { return result }
+            result.push((3, Box(box.x + box.w - 4, box.y + box.h - 4, 8, 8)))
+            if box.h > 24 { result.push((1, Box(box.x + box.w - 4, box.y + box.h / 2 - 4, 8, 8))) }
+            if box.w > 24 { result.push((2, Box(box.x + box.w / 2 - 4, box.y + box.h - 4, 8, 8))) }
+        }
+        return result
+    }
+    private fn mainBox(b: book.Book) -> Box {
+        let board = match this.board.length > 0 && collections.contains(b.boards, this.board[0]) { true => this.board[0], false => b.boards[0] }
+        for box in board.boxOf(b.chosen[0]) { return box }
+        return Box(0, 0, 0, 0)
+    }
+    private fn handleAt(b: book.Book) -> Int {
+        // Most of a small element stays free to move it.
+        for item in this.handles(b) {
+            let area = this.onScreen(b, match this.board.length > 0 && collections.contains(b.boards, this.board[0]) { true => this.board[0], false => b.boards[0] }, this.mainBox(b))
+            let x = min(8, area.w / 6)
+            let y = min(8, area.h / 6)
+            let middle = Vec2(item.1.x + 4, item.1.y + 4)
+            if mouseX() > middle.x - x && mouseX() < middle.x + 8 && mouseY() > middle.y - y && mouseY() < middle.y + 8 { return item.0 }
+        }
+        return 0
+    }
+    // The place for something new under the pointer.
+    private fn placeFor(b: book.Book) -> [Target] {
+        for board in this.boardUnder(b) {
+            let point = this.pointIn(b, board)
+            var moved: [String] = []
+            if this.bringing.length == 0 { moved = b.outermost() }
+            let edge = 5 / b.zoom
+            let into = this.nodeUnder(b, board, fn(key: String, e: panels.Element) -> Bool {
+                if !book.holds(e.tag) || e.tag == "template" { return false }
+                for own in moved { if key == own || strings.startsWith(key, own + "/") { return false } }
+                // The edge of a box belongs to the one around it.
+                if b.above(key) != "" { for box in board.boxOf(key) { if box.w > edge * 4 && box.h > edge * 4 && (point.x < box.x + edge || point.y < box.y + edge || point.x > box.x + box.w - edge || point.y > box.y + box.h - edge) { return false } } }
+                return true
+            })
+            if into == "" { return [] }
+            for e in b.at(into) {
+                for around in board.boxOf(into) {
+                    let screen = this.onScreen(b, board, around)
+                    if e.tag == "panel" || e.tag == "desk" { return [Target(into, e.children.length, Box(0, 0, 0, 0), screen, true)] }
+                    let across = e.tag == "row" || e.tag == "grid" || e.tag == "split"
+                    var index = e.children.length
+                    var before: [Box] = []
+                    var after: [Box] = []
+                    for i in 0..e.children.length {
+                        for own in board.boxOf("${into}/${i}") {
+                            let box = this.onScreen(b, board, own)
+                            let first = match across {
+                                true => mouseY() < box.y + box.h && mouseX() < box.x + box.w / 2 || e.tag == "grid" && mouseY() < box.y
+                                false => mouseY() < box.y + box.h / 2
+                            }
+                            if first && after.length == 0 { index = i; after = [box] }
+                            if after.length == 0 { before = [box] }
+                        }
+                    }
+                    var line = match across { true => Box(screen.x + 4, screen.y + 4, 2, screen.h - 8), false => Box(screen.x + 4, screen.y + 4, screen.w - 8, 2) }
+                    if across {
+                        for box in before { line = Box(box.x + box.w + 1, box.y, 2, box.h) }
+                        for box in after { line = Box(box.x - 3, box.y, 2, box.h); for other in before { if other.y == box.y || abs(other.y - box.y) < other.h { line = Box((other.x + other.w + box.x) / 2 - 1, min(other.y, box.y), 2, max(other.h, box.h)) } } }
+                    } else {
+                        for box in before { line = Box(box.x, box.y + box.h + 1, box.w, 2) }
+                        for box in after { line = Box(box.x, box.y - 3, box.w, 2); for other in before { line = Box(box.x, (other.y + other.h + box.y) / 2 - 1, max(other.w, box.w), 2) } }
+                    }
+                    return [Target(into, index, line, screen)]
+                }
+            }
+        }
+        return []
+    }
+    private fn drop(b: book.Book, sources: [String], without: [String]) {
+        for target in this.target {
+            var made = sources
+            if target.free {
+                made = []
+                for source in sources { made.push(this.anchored(b, target, source)) }
+            }
+            if without.length == 1 && !target.free && b.above(without[0]) == target.key && (b.indexOf(without[0]) == target.index || b.indexOf(without[0]) + 1 == target.index) { return }
+            b.insert(target.key, target.index, made, without)
+        }
+    }
+    private fn anchored(b: book.Book, target: Target, source: String) -> String {
+        let draft = panels.Draft(source)
+        for e in draft.roots {
+            let x = floor((mouseX() - target.around.x - this.offset.x) / b.zoom + 0.5)
+            let y = floor((mouseY() - target.around.y - this.offset.y) / b.zoom + 0.5)
+            return panels.edited(source, [draft.set(e, "anchor", "0 0 ${int(x)} ${int(y)}")])
+        }
+        return source
+    }
+
+    // The pointer
+    private fn press(b: book.Book) {
+        this.startX = mouseX()
+        this.startY = mouseY()
+        this.target = []
+        this.lines = []
+        let handle = this.handleAt(b)
+        if handle > 0 {
+            if this.board.length == 0 || !collections.contains(b.boards, this.board[0]) { this.board = [b.boards[0]] }
+            this.side = handle
+            for box in this.board[0].boxOf(b.chosen[0]) { this.origin = box }
+            this.doing = "size"
+            return
+        }
+        this.again = ""
+        this.twice = false
+        for board in this.boardUnder(b) {
+            this.board = [board]
+            let key = this.nodeUnder(b, board, fn(key: String, e: panels.Element) -> Bool { return true })
+            if key == "" { break }
+            if input.modifier("shift") {
+                if collections.contains(b.chosen, key) { b.choose(collections.filter(b.chosen, fn(old: String) -> Bool { return old != key })) }
+                else { let all = [key]; for old in b.chosen { all.push(old) } b.choose(all) }
+                return
+            }
+            if this.tapped < 0.35 && b.chosen.length == 1 && b.chosen[0] == key { this.twice = true } else { this.tapped = 0 }
+            // Something chosen can be dragged by what lies in it. A click without a drag goes to the inner one.
+            for old in b.chosen { if strings.startsWith(key, old + "/") { this.again = key } }
+            if this.again == "" && !collections.contains(b.chosen, key) { b.choose([key]) }
+            for own in board.boxOf(match this.again { "" => key, _ => b.chosen[0] }) {
+                this.origin = own
+                let box = this.onScreen(b, board, own)
+                this.offset = Vec2(mouseX() - box.x, mouseY() - box.y)
+            }
+            this.doing = "press"
+            return
+        }
+        this.doing = "mark"
+    }
+    // Elements in a panel keep a free place. Others stand in a line.
+    private fn free(b: book.Book) -> Bool {
+        if b.chosen.length != 1 { return false }
+        for e in b.at(b.above(b.chosen[0])) { return e.tag == "panel" }
+        return false
+    }
+    private fn drag(b: book.Book) {
+        let far = abs(mouseX() - this.startX) > 3 || abs(mouseY() - this.startY) > 3
+        if this.doing == "press" && far && b.draft.problem == "" {
+            if b.outermost().length > 0 && b.above(b.outermost()[0]) != "" { this.doing = match this.free(b) && !input.modifier("alt") { true => "place", false => "move" } }
+        }
+        this.lines = []
+        if this.doing == "move" { this.target = this.placeFor(b) }
+        if this.doing == "place" { this.slide(b) }
+        if this.doing == "size" && far { this.size(b) }
+    }
+    // Edges that a moved edge sticks to, in a page: those of the brothers and of the box around them.
+    private fn edges(b: book.Book, board: book.Board, across: Bool) -> [Float] {
+        let key = b.chosen[0]
+        let above = b.above(key)
+        let result: [Float] = []
+        var flows = ""
+        for e in b.at(above) { flows = match e.tag { "panel" => "", "row" => "row", "column" => "column", "grid" => "both", _ => "column" } }
+        for item in board.nodes {
+            if item.0 == key || item.0 != above && b.above(item.0) != above || !book.visible(item.1) { continue }
+            // What comes later moves along.
+            if this.doing == "size" && item.0 != above {
+                if across { result.push(this.origin.x + item.1.control.width) } else { result.push(this.origin.y + item.1.control.height) }
+                if flows == "both" || flows == match across { true => "row", false => "column" } && b.indexOf(item.0) > b.indexOf(key) { continue }
+            }
+            let box = book.around(item.1.control)
+            if across { result.push(box.x); result.push(box.x + box.w); result.push(box.x + box.w / 2) }
+            else { result.push(box.y); result.push(box.y + box.h); result.push(box.y + box.h / 2) }
+        }
+        return result
+    }
+    // How far to go so that one of the values meets an edge, and that edge.
+    private fn stick(values: [Float], edges: [Float], zoom: Float) -> [(Float, Float)] {
+        if input.modifier("ctrl") { return [] }
+        var best: [(Float, Float)] = []
+        for value in values { for edge in edges { if abs(edge - value) * zoom <= 5 && (best.length == 0 || abs(edge - value) < abs(best[0].0)) { best = [(edge - value, edge)] } } }
+        return best
+    }
+    private fn mark(b: book.Book, board: book.Board, at: Float, across: Bool) {
+        let whole = this.onScreen(b, board, Box(0, 0, board.screen.width, board.screen.height))
+        if across { this.lines.push(Box(floor(whole.x + at * b.zoom), whole.y, 1, whole.h)) } else { this.lines.push(Box(whole.x, floor(whole.y + at * b.zoom), whole.w, 1)) }
+    }
+    private fn slide(b: book.Book) {
+        let board = this.board[0]
+        var x = this.origin.x + (mouseX() - this.startX) / b.zoom
+        var y = this.origin.y + (mouseY() - this.startY) / b.zoom
+        if input.modifier("shift") { if abs(mouseX() - this.startX) > abs(mouseY() - this.startY) { y = this.origin.y } else { x = this.origin.x } }
+        let w = this.origin.w
+        let h = this.origin.h
+        for found in this.stick([x, x + w / 2, x + w], this.edges(b, board, true), b.zoom) { x += found.0; this.mark(b, board, found.1, true) }
+        for found in this.stick([y, y + h / 2, y + h], this.edges(b, board, false), b.zoom) { y += found.0; this.mark(b, board, found.1, false) }
+        this.hang(b, board, x, y)
+    }
+    // Keeps the corner that the element hangs on, and changes how far it is away from it.
+    private fn hang(b: book.Book, board: book.Board, x: Float, y: Float) {
+        for e in b.elements() {
+            for around in board.boxOf(b.above(b.chosen[0])) {
+                for own in board.nodeOf(b.chosen[0]) {
+                    let parts = strings.split(strings.trim(textOf(b, own, "anchor", "0 0")), " ")
+                    let ax = strings.parseFloat(parts[0]) ?? 0
+                    let ay = match parts.length > 1 { true => strings.parseFloat(parts[1]) ?? 0, false => 0.0 }
+                    let left = floor(x - around.x - (around.w - own.control.width) * ax + 0.5)
+                    let top = floor(y - around.y - (around.h - own.control.height) * ay + 0.5)
+                    let place = match left == 0 && top == 0 { true => "", false => " ${int(left)} ${int(top)}" }
+                    _ = b.give("anchor", "${short(ax)} ${short(ay)}${place}")
+                }
+            }
+        }
+    }
+    fn nudge(b: book.Book, x: Float, y: Float) {
+        if b.boards.length == 0 { return }
+        let board = b.boards[0]
+        if this.free(b) { for box in board.boxOf(b.chosen[0]) { this.hang(b, board, box.x + x, box.y + y) } return }
+        b.shift(match x + y > 0 { true => 1, false => -1 })
+    }
+    private fn size(b: book.Book) {
+        let board = this.board[0]
+        let box = this.origin
+        var w = max(1, box.w + (mouseX() - this.startX) / b.zoom)
+        var h = max(1, box.h + (mouseY() - this.startY) / b.zoom)
+        if input.modifier("shift") && this.side == 3 && box.h > 0 { h = w * box.h / max(1, box.w) }
+        if this.side != 2 { for found in this.stick([box.x + w], this.edges(b, board, true), b.zoom) { w = max(1, w + found.0); this.mark(b, board, found.1, true) } }
+        if this.side != 1 { for found in this.stick([box.y + h], this.edges(b, board, false), b.zoom) { h = max(1, h + found.0); this.mark(b, board, found.1, false) } }
+        for e in b.elements() {
+            let values: [(String, String)] = []
+            if this.side != 2 { values.push(("width", this.sized(b, board, e.get("width"), w, true))) }
+            if this.side != 1 { values.push(("height", this.sized(b, board, e.get("height"), h, false))) }
+            b.giveAll(e, values)
+            return
+        }
+    }
+    // A part of the room stays a part of it.
+    private fn sized(b: book.Book, board: book.Board, before: String, size: Float, across: Bool) -> String {
+        if strings.endsWith(before, "%") {
+            for around in board.boxOf(b.above(b.chosen[0])) { return "${int(clamp(floor(size / max(1, match across { true => around.w, false => around.h }) * 100 + 0.5), 1, 100))}%" }
+        }
+        return "${int(floor(size + 0.5))}"
+    }
+    private fn release(b: book.Book) {
+        let doing = this.doing
+        this.doing = ""
+        this.lines = []
+        if doing == "press" && this.twice { this.tapped = 1; this.worded.emit(true); return }
+        if doing == "press" && this.again != "" { b.choose([this.again]) }
+        if doing == "move" {
+            if input.modifier("alt") { this.drop(b, collections.map(b.sources(), fn(source: String) -> String { return b.unnamed(source) }), []) }
+            else { this.drop(b, b.sources(), b.outermost()) }
+        }
+        if doing == "mark" {
+            let box = this.between()
+            if box.w < 4 && box.h < 4 { if !input.modifier("shift") { b.choose([]) } }
+            else {
+                let keys: [String] = []
+                for board in b.boards {
+                    if keys.length > 0 { break }
+                    for item in board.nodes {
+                        if !book.visible(item.1) { continue }
+                        let own = this.onScreen(b, board, book.around(item.1.control))
+                        if own.x >= box.x && own.y >= box.y && own.x + own.w <= box.x + box.w && own.y + own.h <= box.y + box.h && !collections.contains(keys, item.0) { keys.push(item.0) }
+                    }
+                }
+                b.choose(keys)
+                b.choose(b.outermost())
+            }
+        }
+        this.target = []
+    }
+    private fn between() -> Box { return Box(min(mouseX(), this.startX), min(mouseY(), this.startY), abs(mouseX() - this.startX), abs(mouseY() - this.startY)) }
+
+    fn commands(b: book.Book) -> [parts.Hit] {
+        let hits: [parts.Hit] = []
+        if b.chosen.length > 0 {
+            hits.push(parts.Hit("Duplicate", "", "Ctrl D", fn() { b.duplicate() }))
+            hits.push(parts.Hit("Copy", "", "Ctrl C", fn() { this.copied = b.sources() }))
+        }
+        if this.copied.length > 0 { hits.push(parts.Hit("Paste", "", "Ctrl V", fn() { b.put(collections.map(this.copied, fn(source: String) -> String { return b.unnamed(source) }), true) })) }
+        if b.chosen.length > 0 {
+            hits.push(parts.Hit("Put into a row", "", "Ctrl G", fn() { b.wrap("row") }))
+            hits.push(parts.Hit("Put into a column", "", "Ctrl Shift G", fn() { b.wrap("column") }))
+            hits.push(parts.Hit("Put into a panel", "", "", fn() { b.wrap("panel") }))
+        }
+        for e in b.elements() { if b.chosen.length == 1 && e.children.length > 0 { hits.push(parts.Hit("Take out of the box", "", "Ctrl U", fn() { b.unwrap() })) } }
+        if b.chosen.length > 0 {
+            hits.push(parts.Hit("Choose the box around it", "", "Esc", fn() { this.outward(b) }))
+            hits.push(parts.Hit("Delete", "", "Del", fn() { b.remove() }))
+        }
+        return hits
+    }
+    private fn outward(b: book.Book) {
+        if b.chosen.length == 0 { return }
+        let above = b.above(b.chosen[0])
+        b.choose(match above { "" => [], _ => [above] })
+    }
+    private fn keys(b: book.Book) {
+        let shift = input.modifier("shift")
+        if input.modifier("ctrl") || input.modifier("gui") {
+            if pressed("z") { if shift { b.redo() } else { b.undo() } }
+            if pressed("y") { b.redo() }
+            if pressed("c") { this.copied = b.sources() }
+            if pressed("x") { this.copied = b.sources(); b.remove() }
+            if pressed("v") { b.put(collections.map(this.copied, fn(source: String) -> String { return b.unnamed(source) }), true) }
+            if pressed("d") { b.duplicate() }
+            if pressed("g") && !shift { b.wrap("row") }
+            if pressed("g") && shift { b.wrap("column") }
+            if pressed("u") { b.unwrap() }
+            if pressed("a") {
+                let above = match b.chosen.length { 0 => b.first(), _ => b.above(b.chosen[0]) }
+                let keys: [String] = []
+                for e in b.at(above) { for i in 0..e.children.length { keys.push("${above}/${i}") } }
+                if keys.length > 0 { b.choose(keys) }
+            }
+            return
+        }
+        if input.modifier("alt") { return }
+        if pressed("escape") { if this.doing != "" { this.doing = ""; this.target = []; this.lines = [] } else { this.outward(b) } }
+        if pressed("delete") || pressed("backspace") { b.remove() }
+        if pressed("enter") && b.chosen.length > 0 { this.worded.emit(true) }
+        if pressed("g") { b.guides = !b.guides }
+        if pressed("1") || pressed("home") { this.frameAll(b) }
+        if pressed("2") { this.frameChosen(b) }
+        if pressed("0") { let area = this.area(); this.zoomTo(b, 1, area.x + area.w / 2, area.y + area.h / 2) }
+        if pressed("+") || pressed("=") || pressed("keypad +") { this.zoomBy(1) }
+        if pressed("-") || pressed("keypad -") { this.zoomBy(-1) }
+        if pressed("tab") && b.chosen.length > 0 {
+            let above = b.above(b.chosen[0])
+            for e in b.at(above) { b.choose(["${above}/${(b.indexOf(b.chosen[0]) + match shift { true => e.children.length - 1, false => 1 }) % e.children.length}"]) }
+        }
+        if pressed("tab") && b.chosen.length == 0 && b.whole.roots.length > 0 { b.choose([b.first()]) }
+        let far = match shift { true => 10.0, false => 1.0 }
+        if ui.typed("left") { this.nudge(b, -far, 0) }
+        if ui.typed("right") { this.nudge(b, far, 0) }
+        if ui.typed("up") { this.nudge(b, 0, -far) }
+        if ui.typed("down") { this.nudge(b, 0, far) }
+    }
+    override fn update() {
+        this.tapped += delta()
+        this.bar = []
+        for b in this.books {
+            if b.zoom == 0 && b.boards.length > 0 && this.width > 10 { this.frameAll(b) }
+            this.bar = this.buttons(b)
+            let inside = this.inside()
+            this.still = match this.hovered && !inside && !down("mouse1") { true => this.still + delta(), false => 0.0 }
+            if this.hovered && pressed("mouse1") && !inside {
+                for button in this.bar { if button.on && button.box.contains(mouseX(), mouseY()) { let run = button.run; run(button.box); return } }
+            }
+            if this.bringing.length > 0 {
+                this.offset = Vec2()
+                this.target = match inside { true => this.placeFor(b), false => [] }
+                if !down("mouse1") {
+                    if inside && this.target.length > 0 { this.drop(b, collections.map(this.bringing, fn(source: String) -> String { return b.unnamed(source) }), []) }
+                    else if inside && b.whole.roots.length == 0 { b.put(this.bringing) }
+                    this.bringing = []
+                    this.target = []
+                }
+                return
+            }
+            if inside && pressed("mouse1") && this.trouble().contains(mouseX(), mouseY()) && b.problem != "" { this.broken.emit(true); return }
+            if inside && mouseWheelY() != 0 { if input.modifier("shift") { b.x -= mouseWheelY() * 60 / b.zoom } else { this.zoomBy(match mouseWheelY() > 0 { true => 1, false => -1 }) } }
+            if inside && mouseWheelX() != 0 { b.x += mouseWheelX() * 60 / b.zoom }
+            if inside && (pressed("mouse2") || pressed("mouse1") && down("space")) { this.panning = true; this.lastX = mouseX(); this.lastY = mouseY() }
+            if this.panning {
+                b.x -= (mouseX() - this.lastX) / b.zoom
+                b.y -= (mouseY() - this.lastY) / b.zoom
+                this.lastX = mouseX()
+                this.lastY = mouseY()
+                if !down("mouse2") && !down("mouse1") { this.panning = false }
+            } else if this.doing == "" {
+                b.over = ""
+                if inside {
+                    if this.handleAt(b) == 0 { for board in this.boardUnder(b) { b.over = this.nodeUnder(b, board, fn(key: String, e: panels.Element) -> Bool { return true }) } }
+                    if pressed("mouse1") { this.press(b) }
+                    if pressed("mouse3") {
+                        if !collections.contains(b.chosen, b.over) { b.choose(match b.over { "" => [], _ => [b.over] }) }
+                        this.asked.emit(true)
+                    }
+                }
+            } else {
+                this.drag(b)
+                if !down("mouse1") { this.release(b) }
+            }
+            if this.focused { this.keys(b) }
+        }
+    }
+
+    // Drawing
+    private fn trouble() -> Box { return Box(this.x + 12, this.y + this.height - 42, this.width - 24, 30) }
+    override fn draw() {
+        let c = this.look.colors
+        let area = this.area()
+        look.fill(this.x, this.y, this.width, this.height, c.frame)
+        gfx.push()
+        gfx.clip(area.x, area.y, area.w, area.h)
+        for b in this.books {
+            for board in b.boards { this.paintBoard(b, board) }
+            if b.whole.roots.length == 0 && b.problem == "" { this.hollow(b) }
+            this.overlay(b)
+            if b.problem != "" {
+                let box = this.trouble()
+                gfx.roundedRect(box.x, box.y, box.w, box.h, 6, gfx.Color(c.raised))
+                gfx.outline(box.x, box.y, box.w, box.h, 1, gfx.Color(c.error), 6)
+                look.icon("error", box.x + 10, box.y + 8, 14, c.error)
+                this.look.write(this.look.cut(b.problem, box.w - 160), box.x + 32, box.y, box.h, c.text)
+                this.look.note("Show the line", box.x + box.w - 12 - this.look.noteWidth("Show the line"), box.y, box.h, c.accent)
+            }
+        }
+        gfx.pop()
+        this.head()
+    }
+    private fn head() {
+        let c = this.look.colors
+        look.fill(this.x, this.y, this.width, HEAD, c.page)
+        look.fill(this.x, this.y + HEAD - 1, this.width, 1, c.line)
+        for item in this.bar {
+            let over = item.on && this.over(item.box)
+            if over || item.lit { gfx.roundedRect(item.box.x, item.box.y, item.box.w, item.box.h, 4, gfx.Color(match over { true => c.press, false => c.chosen })) }
+            let ink = match item.on { false => c.strong, true => match item.lit { true => c.accent, false => match over { true => c.text, false => c.muted } } }
+            var x = item.box.x + 6
+            if item.icon != "" { look.icon(item.icon, x, item.box.y + 6, 14, ink); x += 21 } else { x += 3 }
+            if item.label != "" {
+                this.look.write(item.label, x, item.box.y, item.box.h, match item.on { true => c.text, false => c.faint })
+                if item.menu { look.icon("down", item.box.x + item.box.w - 17, item.box.y + 8, 11, c.faint) }
+            }
+        }
+    }
+    fn drawHint() {
+        if this.still < 0.5 || !this.visible { return }
+        for item in this.bar {
+            if !item.box.contains(mouseX(), mouseY()) { continue }
+            let wide = this.look.noteWidth(item.hint) + 18
+            let box = Box(clamp(item.box.x, 4, max(4, canvasWidth() - wide - 4)), item.box.y + 32, wide, 24)
+            parts.above(box, this.look.colors)
+            this.look.note(item.hint, box.x + 9, box.y, 24, this.look.colors.text)
+        }
+    }
+    private fn paintBoard(b: book.Book, board: book.Board) {
+        let c = this.look.colors
+        let box = this.onScreen(b, board, Box(0, 0, board.screen.width, board.screen.height))
+        let area = this.area()
+        if !box.overlaps(area) { return }
+        let name = this.look.cutNote(board.screen.name, max(20, box.w - 70))
+        this.look.note(name, box.x, box.y - 22, 20, c.muted)
+        let size = "${int(board.screen.width)} × ${int(board.screen.height)}"
+        if box.w > this.look.noteWidth(name) + this.look.noteWidth(size) + 16 { this.look.note(size, box.x + box.w - this.look.noteWidth(size), box.y - 22, 20, c.faint) }
+        for i in 1..6 { gfx.rectangle(box.x - i, box.y - i + 3, box.w + i * 2, box.h + i * 2, gfx.Color(0, 0.05)) }
+        look.fill(box.x - 1, box.y - 1, box.w + 2, box.h + 2, c.line)
+        look.fill(box.x, box.y, box.w, box.h, b.ground)
+        gfx.view(box.x, box.y, b.zoom)
+        gfx.clip(0, 0, board.screen.width, board.screen.height)
+        board.root.draw()
+        gfx.pop()
+    }
+    private fn hollow(b: book.Book) {
+        for board in b.boards {
+            let box = this.onScreen(b, board, Box(0, 0, board.screen.width, board.screen.height))
+            let text = "Drag an element here, or press A"
+            this.look.write(text, box.x + (box.w - this.look.width(text)) / 2, box.y + box.h / 2 - 12, 24, 0x9aa0a8)
+        }
+    }
+    private fn hatch(box: Box, color: Int) { if box.w > 0 && box.h > 0 { gfx.rectangle(box.x, box.y, box.w, box.h, gfx.Color(color, 0.28)) } }
+    // The room inside of the box and between its children.
+    private fn spacing(b: book.Book, board: book.Board) {
+        let key = b.chosen[0]
+        for node in board.nodeOf(key) {
+            let box = this.onScreen(b, board, book.around(node.control))
+            let green = 0x5fb87a
+            let pink = 0xc777b4
+            let pad = sides(textOf(b, node, "padding", ""))
+            this.hatch(Box(box.x, box.y, box.w, pad.y * b.zoom), green)
+            this.hatch(Box(box.x, box.y + box.h - pad.h * b.zoom, box.w, pad.h * b.zoom), green)
+            this.hatch(Box(box.x, box.y + pad.y * b.zoom, pad.x * b.zoom, box.h - (pad.y + pad.h) * b.zoom), green)
+            this.hatch(Box(box.x + box.w - pad.w * b.zoom, box.y + pad.y * b.zoom, pad.w * b.zoom, box.h - (pad.y + pad.h) * b.zoom), green)
+            let margin = sides(textOf(b, node, "margin", ""))
+            this.hatch(Box(box.x - margin.x * b.zoom, box.y - margin.y * b.zoom, box.w + (margin.x + margin.w) * b.zoom, margin.y * b.zoom), 0xd9a441)
+            this.hatch(Box(box.x - margin.x * b.zoom, box.y + box.h, box.w + (margin.x + margin.w) * b.zoom, margin.h * b.zoom), 0xd9a441)
+            this.hatch(Box(box.x - margin.x * b.zoom, box.y, margin.x * b.zoom, box.h), 0xd9a441)
+            this.hatch(Box(box.x + box.w, box.y, margin.w * b.zoom, box.h), 0xd9a441)
+            if (strings.parseFloat(textOf(b, node, "spacing", "0")) ?? 0) <= 0 || node.tag != "row" && node.tag != "column" { return }
+            var last: [Box] = []
+            for e in b.at(key) {
+                for i in 0..e.children.length {
+                    for own in board.boxOf("${key}/${i}") {
+                        let now = this.onScreen(b, board, own)
+                        for old in last {
+                            if node.tag == "row" { this.hatch(Box(old.x + old.w, box.y + pad.y * b.zoom, now.x - old.x - old.w, box.h - (pad.y + pad.h) * b.zoom), pink) }
+                            else { this.hatch(Box(box.x + pad.x * b.zoom, old.y + old.h, box.w - (pad.x + pad.w) * b.zoom, now.y - old.y - old.h), pink) }
+                        }
+                        last = [now]
+                    }
+                }
+            }
+        }
+    }
+    private fn line(box: Box, thick: Float, color: gfx.Color) {
+        let x = floor(box.x + 0.5)
+        let y = floor(box.y + 0.5)
+        look.edge(x - thick / 2, y - thick / 2, floor(box.x + box.w + 0.5) - x, floor(box.y + box.h + 0.5) - y, thick, color)
+    }
+    private fn tag(text: String, x: Float, y: Float, color: Int, icon: String = "") {
+        let c = this.look.colors
+        let wide = this.look.noteWidth(text) + 12 + match icon { "" => 0.0, _ => 16.0 }
+        gfx.roundedRect(floor(x), floor(y), wide, 18, 4, gfx.Color(color))
+        if icon != "" { look.icon(icon, floor(x) + 5, floor(y) + 3, 12, c.frame) }
+        this.look.note(text, floor(x) + 6 + match icon { "" => 0.0, _ => 16.0 }, floor(y), 18, c.frame)
+    }
+    private fn overlay(b: book.Book) {
+        let c = this.look.colors
+        if b.boards.length == 0 { return }
+        let quiet = this.doing == "move" || this.bringing.length > 0
+        if b.guides && b.chosen.length == 1 && !quiet && this.doing != "place" { for board in b.boards { this.spacing(b, board) } }
+        if b.over != "" && this.doing == "" && !collections.contains(b.chosen, b.over) {
+            for board in b.boards { for box in board.boxOf(b.over) { this.line(this.onScreen(b, board, box), 1, gfx.Color(c.accent, 0.9)) } }
+            if input.modifier("alt") && b.chosen.length == 1 { this.distances(b) }
+        }
+        for key in b.chosen {
+            for board in b.boards { for box in board.boxOf(key) { this.line(this.onScreen(b, board, box), 2, gfx.Color(c.accent, match quiet { true => 0.4, false => 1.0 })) } }
+        }
+        if b.chosen.length == 1 && !quiet {
+            let board = match this.board.length > 0 && collections.contains(b.boards, this.board[0]) { true => this.board[0], false => b.boards[0] }
+            for own in board.boxOf(b.chosen[0]) {
+                let box = this.onScreen(b, board, own)
+                for e in b.elements() {
+                    let area = this.area()
+                    let y = match box.y - 22 < area.y + 2 { true => max(area.y + 2, box.y + 4), false => box.y - 22 }
+                    this.tag(nameOf(e), max(area.x + 4, box.x - 1), y, c.accent, iconOf(e.tag))
+                }
+                let size = "${short(own.w)} × ${short(own.h)}"
+                this.tag(size, box.x + box.w / 2 - this.look.noteWidth(size) / 2 - 6, box.y + box.h + 8, c.accent)
+            }
+            for item in this.handles(b) {
+                gfx.roundedRect(item.1.x, item.1.y, 8, 8, 2, gfx.Color(c.accent))
+                gfx.roundedRect(item.1.x + 1.5, item.1.y + 1.5, 5, 5, 1, gfx.Color(0xffffff))
+            }
+        }
+        for line in this.lines { look.fill(line.x, line.y, line.w, line.h, 0xff5fa2) }
+        for target in this.target {
+            gfx.rectangle(target.around.x, target.around.y, target.around.w, target.around.h, gfx.Color(c.accent, 0.08))
+            this.line(target.around, 1, gfx.Color(c.accent, 0.8))
+            if !target.free { gfx.roundedRect(target.line.x, target.line.y, max(2, target.line.w), max(2, target.line.h), 1, gfx.Color(c.accent)) }
+        }
+        if this.doing == "mark" {
+            let box = this.between()
+            if box.w > 3 || box.h > 3 { gfx.rectangle(box.x, box.y, box.w, box.h, gfx.Color(c.accent, 0.1)); this.line(box, 1, gfx.Color(c.accent)) }
+        }
+        if quiet {
+            var text = ""
+            for source in this.bringing { text = tagIn(source) }
+            if text == "" { text = match b.chosen.length { 1 => match b.elements().length { 1 => nameOf(b.elements()[0]), _ => "" }, _ => "${b.outermost().length} elements" } }
+            this.tag(text, mouseX() + 14, mouseY() + 12, c.accent)
+        }
+    }
+    // How far the chosen element is away from the one under the pointer.
+    private fn distances(b: book.Book) {
+        let red = 0xff5f6e
+        for board in this.boardUnder(b) {
+            for one in board.boxOf(b.chosen[0]) {
+                for two in board.boxOf(b.over) {
+                    let a = this.onScreen(b, board, one)
+                    let o = this.onScreen(b, board, two)
+                    let y = a.y + a.h / 2
+                    let x = a.x + a.w / 2
+                    let inner = o.x <= a.x && o.y <= a.y && o.x + o.w >= a.x + a.w && o.y + o.h >= a.y + a.h
+                    let show = fn(x1: Float, y1: Float, x2: Float, y2: Float, far: Float) {
+                        if far < 0.5 { return }
+                        look.fill(min(x1, x2), min(y1, y2), max(1, abs(x2 - x1)), max(1, abs(y2 - y1)), red)
+                        this.tag(short(far), (x1 + x2) / 2 + 4, (y1 + y2) / 2 - 9, red)
+                    }
+                    if inner {
+                        show(o.x, y, a.x, y, one.x - two.x)
+                        show(a.x + a.w, y, o.x + o.w, y, two.x + two.w - one.x - one.w)
+                        show(x, o.y, x, a.y, one.y - two.y)
+                        show(x, a.y + a.h, x, o.y + o.h, two.y + two.h - one.y - one.h)
+                    } else {
+                        if o.x >= a.x + a.w { show(a.x + a.w, y, o.x, y, two.x - one.x - one.w) }
+                        if o.x + o.w <= a.x { show(o.x + o.w, y, a.x, y, one.x - two.x - two.w) }
+                        if o.y >= a.y + a.h { show(x, a.y + a.h, x, o.y, two.y - one.y - one.h) }
+                        if o.y + o.h <= a.y { show(x, o.y + o.h, x, a.y, one.y - two.y - two.h) }
+                    }
+                }
+            }
+        }
+    }
+}
+fn short(value: Float) -> String {
+    let round = floor(value * 10 + 0.5) / 10
+    if round == floor(round) { return "${int(round)}" }
+    return "${round}"
+}
+fn nameOf(e: panels.Element) -> String {
+    if e.get("id") != "" { return "${e.tag} #${e.get("id")}" }
+    if e.tag == "template" { return "template ${e.get("name")}" }
+    if e.get("class") != "" { return "${e.tag} .${strings.replace(strings.trim(e.get("class")), " ", " .")}" }
+    return e.tag
+}
+private fn tagIn(source: String) -> String { for e in panels.Draft(source).roots { return e.tag } return "" }
+// What holds for a property of the element: from an attribute or a rule.
+fn textOf(b: book.Book, node: panels.Node, name: String, fallback: String) -> String {
+    var found = fallback
+    for fact in node.facts() { if fact.name == name && fact.wins && fact.text != "" { found = fact.text } }
+    return found
+}
+// The left, top, right and bottom of "4", "4 8" or "4 8 4 8".
+fn sides(text: String) -> Box {
+    let parts: [Float] = []
+    for part in strings.split(text, " ") { if part != "" { parts.push(strings.parseFloat(part) ?? 0) } }
+    return match parts.length {
+        1 => Box(parts[0], parts[0], parts[0], parts[0])
+        2 => Box(parts[0], parts[1], parts[0], parts[1])
+        4 => Box(parts[0], parts[1], parts[2], parts[3])
+        _ => Box(0, 0, 0, 0)
+    }
+}

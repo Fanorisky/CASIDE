@@ -2,6 +2,7 @@ namespace look
 import game
 import game.graphics as gfx
 import game.text as fonts
+import strings
 
 // The colors of the interface, from the frame up to what lies above everything.
 class Palette {
@@ -52,6 +53,17 @@ class Look {
     fn note(value: String, x: Float, y: Float, height: Float, color: Int) { put(this.small[0], value, x, y, height, color) }
     fn width(value: String) -> Float { return ceil(this.plain[0].width(value)) }
     fn noteWidth(value: String) -> Float { return ceil(this.small[0].width(value)) }
+    fn code(value: String, x: Float, y: Float, wide: Float, height: Float, color: Int) {
+        var length = value.length
+        while length > 0 && this.mono[0].width(substring(value, 0, length)) > wide { length -= 1 }
+        put(this.mono[0], substring(value, 0, length), x, y, height, color)
+    }
+    fn cutNote(value: String, room: Float) -> String {
+        if this.noteWidth(value) <= room { return value }
+        var length = value.length
+        while length > 0 && this.noteWidth(substring(value, 0, length) + "…") > room { length -= 1 }
+        return substring(value, 0, length) + "…"
+    }
     // The text with an ellipsis where it does not fit.
     fn cut(value: String, room: Float) -> String {
         if this.width(value) <= room { return value }
@@ -165,6 +177,33 @@ fn icon(name: String, x: Float, y: Float, size: Float, color: Int) {
     } else if name == "level" {
         p.rectangle(2.4, 2.4, 11.2, 11.2, 1.2).moveTo(2.6, 9.4).lineTo(6.4, 9.4).lineTo(6.4, 6.4).lineTo(10, 6.4).lineTo(10, 10.6).lineTo(13.4, 10.6).stroke(weight, ink)
     } else if name == "check" { p.moveTo(3.2, 8.4).lineTo(6.6, 11.6).lineTo(12.8, 4.8).stroke(1.5, ink) }
+    else if strings.startsWith(name, "x ") || strings.startsWith(name, "y ") {
+        // Boxes against a line, across or down.
+        let kind = substring(name, 2, name.length - 2)
+        let put = fn(x: Float, y: Float, w: Float, h: Float) { if strings.startsWith(name, "x ") { p.rectangle(x, y, w, h, 0.6) } else { p.rectangle(y, x, h, w, 0.6) } }
+        if kind == "start" { put(2, 2, 1.2, 12); put(4.6, 4, 8, 3); put(4.6, 9, 5, 3) }
+        else if kind == "center" { put(7.4, 2, 1.2, 12); put(4, 4, 8, 3); put(5.5, 9, 5, 3) }
+        else if kind == "end" { put(12.8, 2, 1.2, 12); put(3.4, 4, 8, 3); put(6.4, 9, 5, 3) }
+        else if kind == "stretch" { put(2, 2, 1.2, 12); put(12.8, 2, 1.2, 12); put(4.6, 4, 6.8, 3); put(4.6, 9, 6.8, 3) }
+        else { put(2, 2, 1.2, 12); put(12.8, 2, 1.2, 12); put(4.4, 4.5, 2.6, 7); put(9, 4.5, 2.6, 7) }
+        p.fill(ink)
+    } else if name == "column" { p.rectangle(3, 2.4, 10, 3, 0.8).rectangle(3, 6.6, 10, 3, 0.8).rectangle(3, 10.8, 10, 3, 0.8).stroke(1.1, ink) }
+    else if name == "row" { p.rectangle(2.4, 3, 3, 10, 0.8).rectangle(6.6, 3, 3, 10, 0.8).rectangle(10.8, 3, 3, 10, 0.8).stroke(1.1, ink) }
+    else if name == "panel" { p.rectangle(2.4, 2.8, 11.2, 10.4, 2).stroke(weight, ink) }
+    else if name == "letter" { p.moveTo(3.4, 4.6).lineTo(3.4, 3).lineTo(12.6, 3).lineTo(12.6, 4.6).moveTo(8, 3).lineTo(8, 13).moveTo(6.2, 13).lineTo(9.8, 13).stroke(weight, ink) }
+    else if name == "button" { p.rectangle(1.8, 4.4, 12.4, 7.2, 2.4).moveTo(5, 8).lineTo(11, 8).stroke(weight, ink) }
+    else if name == "input" { p.rectangle(1.8, 4.2, 12.4, 7.6, 1.2).moveTo(4.6, 6.2).lineTo(4.6, 9.8).stroke(weight, ink) }
+    else if name == "box" { p.rectangle(3, 3, 10, 10, 1.6).moveTo(5.4, 8.2).lineTo(7.4, 10).lineTo(10.8, 6).stroke(weight, ink) }
+    else if name == "switch" { p.rectangle(1.8, 4.6, 12.4, 6.8, 3.4).stroke(weight, ink); gfx.Path().ellipse(10.6, 8, 2, 2).fill(ink) }
+    else if name == "slider" { p.moveTo(1.8, 8).lineTo(7, 8).moveTo(11.4, 8).lineTo(14.2, 8).ellipse(9.2, 8, 2.2, 2.2).stroke(weight, ink) }
+    else if name == "tabs" { p.moveTo(1.8, 12.6).lineTo(1.8, 4).lineTo(6.6, 4).lineTo(6.6, 6.8).lineTo(14.2, 6.8).lineTo(14.2, 12.6).close().stroke(weight, ink) }
+    else if name == "bar" { p.rectangle(1.8, 5.8, 12.4, 4.4, 2.2).stroke(weight, ink); gfx.Path().rectangle(3, 7, 6, 2, 1).fill(ink) }
+    else if name == "list" { p.moveTo(5.4, 4).lineTo(13.6, 4).moveTo(5.4, 8).lineTo(13.6, 8).moveTo(5.4, 12).lineTo(13.6, 12).stroke(weight, ink); gfx.Path().ellipse(2.8, 4, 0.9, 0.9).ellipse(2.8, 8, 0.9, 0.9).ellipse(2.8, 12, 0.9, 0.9).fill(ink) }
+    else if name == "space" { p.moveTo(2.4, 5).lineTo(2.4, 11).moveTo(13.6, 5).lineTo(13.6, 11).moveTo(4.4, 8).lineTo(11.6, 8).stroke(weight, ink) }
+    else if name == "screens" { p.rectangle(1.8, 3, 8.6, 7, 1).moveTo(4, 12.6).lineTo(8.2, 12.6).rectangle(11.8, 5.4, 3, 7.2, 0.8).stroke(weight, ink) }
+    else if name == "part" { p.moveTo(8, 1.8).lineTo(14.2, 8).lineTo(8, 14.2).lineTo(1.8, 8).close().moveTo(8, 5.6).lineTo(10.4, 8).lineTo(8, 10.4).lineTo(5.6, 8).close().stroke(1.1, ink) }
+    else if name == "split" { p.rectangle(2, 3, 12, 10, 1.4).moveTo(8, 3).lineTo(8, 13).stroke(weight, ink) }
+    else if name == "link" { p.moveTo(6.6, 9.4).lineTo(9.4, 6.6).moveTo(7.4, 4.8).lineTo(9, 3.2).curveTo(11, 1.6, 12.8, 3.2).curveTo(14.4, 5, 12.8, 7).lineTo(11.2, 8.6).moveTo(8.6, 11.2).lineTo(7, 12.8).curveTo(5, 14.4, 3.2, 12.8).curveTo(1.6, 11, 3.2, 9).lineTo(4.8, 7.4).stroke(weight, ink) }
     else { assert(false, "unknown icon ${name}") }
     gfx.pop()
 }

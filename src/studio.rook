@@ -1,0 +1,474 @@
+namespace studio
+// The editor for pages: it connects the canvas, the tree and the panel, and knows what belongs to a page.
+import book
+import canvas
+import collections
+import disk
+import fields
+import fs
+import game
+import game.events as events
+import game.graphics as gfx
+import game.ui as ui
+import game.ui.code as code
+import json
+import look
+import outline
+import pages
+import panels
+import parts
+import path
+import strings
+
+// Design, both, or text.
+class Views extends parts.Part {
+    var mode: String = "design"
+    var picked: events.Signal<String> = events.Signal<String>()
+    constructor(style: look.Look) { super(style); this.focusable = true }
+    fn wide() -> Float { return 3 * 62 + 4 }
+    override fn pointerClick(x: Float, y: Float) { this.picked.emit(modes()[int(clamp(floor((x - this.x - 2) / 62), 0, 2))]) }
+    override fn adjust(step: Int) { for i in 0..3 { if modes()[i] == this.mode { this.picked.emit(modes()[int(clamp(i + step, 0, 2))]); return } } }
+    override fn draw() {
+        let c = this.look.colors
+        gfx.roundedRect(this.x, this.y, this.width, this.height, 5, gfx.Color(c.frame))
+        gfx.outline(this.x, this.y, this.width, this.height, 1, gfx.Color(c.line), 5)
+        for i in 0..3 {
+            let box = Box(this.x + 2 + i * 62, this.y + 2, 62, this.height - 4)
+            let on = modes()[i] == this.mode
+            if on { gfx.roundedRect(box.x, box.y, box.w, box.h, 4, gfx.Color(c.press)) }
+            let name = ["Design", "Split", "Text"][i]
+            this.look.note(name, box.x + (box.w - this.look.noteWidth(name)) / 2, box.y, box.h, match on || this.over(box) { true => c.text, false => c.muted })
+        }
+        this.ring(this.bounds())
+    }
+}
+fn modes() -> [String] { return ["design", "split", "text"] }
+
+class Studio {
+    var look: look.Look
+    var project: String = ""
+    var canvas: canvas.Canvas
+    var outline: outline.Outline
+    var pages: pages.Pages
+    var picker: fields.Picker
+    var views: Views
+    var leftEdge: parts.Edge
+    var rightEdge: parts.Edge
+    var splitEdge: parts.Edge
+    var fetch: fn(String) -> [parts.Sheet] = fn(file: String) -> [parts.Sheet] { return [] }
+    // A list to search in, a name to ask for, a file to show, and something to tell.
+    var search: fn(String, [parts.Hit]) = fn(hint: String, hits: [parts.Hit]) {}
+    var name: fn(String, fn(String)) = fn(title: String, done: fn(String)) {}
+    var show: fn(String, Int) = fn(file: String, line: Int) {}
+    var menu: fn(Vec2, [parts.Hit], Float) = fn(place: Vec2, hits: [parts.Hit], least: Float) {}
+    var focus: fn(ui.Control) = fn(control: ui.Control) {}
+    var say: fn(String) = fn(text: String) {}
+    private var books: collections.Map<String, book.Book> = collections.Map<String, book.Book>()
+    private var modes: collections.Map<String, String> = collections.Map<String, String>()
+    private var left: Float = 220
+    private var right: Float = 300
+    private var half: Float = 0.45
+    private var files: [book.Files] = []
+    private var root: String = ""
+    private var clock: Float = 0
+    private var spot: Int = -1
+    private var picked: String = ""
+    private var last: [book.Book] = []
+
+    constructor(style: look.Look) {
+        this.look = style
+        this.canvas = canvas.Canvas(style)
+        this.outline = outline.Outline(style)
+        this.pages = pages.Pages(style)
+        this.picker = fields.Picker(style)
+        this.views = Views(style)
+        this.leftEdge = parts.Edge(style, true)
+        this.rightEdge = parts.Edge(style, true)
+        this.splitEdge = parts.Edge(style, true)
+        this.leftEdge.moved.connect(fn(by: Float) { this.left = clamp(this.left + by, 150, 420) })
+        this.rightEdge.moved.connect(fn(by: Float) { this.right = clamp(this.right - by, 240, 520) })
+        this.pages.focus = fn(control: ui.Control) { let focus = this.focus; focus(control) }
+        this.pages.asked.connect(fn(hits: [parts.Hit]) {
+            for box in this.pages.spot { this.pages.spot = []; let menu = this.menu; menu(Vec2(box.x, box.y + box.h + 3), hits, box.w); return }
+            this.offer(Vec2(mouseX(), mouseY()), hits)
+        })
+        this.pages.searched.connect(fn(item: (String, [parts.Hit])) { let search = this.search; search(item.0, item.1) })
+        this.pages.told.connect(fn(text: String) { let say = this.say; say(text) })
+        this.pages.named.connect(fn(item: (String, fn(String))) { let name = this.name; name(item.0, item.1) })
+        this.pages.shown.connect(fn(item: (String, Int)) { let show = this.show; show(item.0, item.1) })
+        this.pages.linked.connect(fn(name: String) { this.link(name) })
+        this.pages.added.connect(fn(on: Bool) { this.addSheet() })
+        this.pages.screens.connect(fn(on: Bool) { this.pickScreens(Vec2(mouseX(), mouseY())) })
+        this.pages.tinted.connect(fn(cell: fields.Cell) { this.tint(cell) })
+        this.canvas.menued.connect(fn(item: (Vec2, [parts.Hit])) { this.offer(item.0, item.1) })
+        this.canvas.told.connect(fn(text: String) { let say = this.say; say(text) })
+        this.canvas.asked.connect(fn(on: Bool) { this.commands() })
+        this.outline.asked.connect(fn(on: Bool) { this.commands() })
+        this.outline.brought.connect(fn(source: String) { this.canvas.bringing = [source] })
+        this.canvas.worded.connect(fn(on: Bool) { this.pages.words() })
+        this.canvas.skins.connect(fn(place: Vec2) { this.pickSkin(place) })
+        this.canvas.screens.connect(fn(place: Vec2) { this.pickScreens(place) })
+        this.canvas.broken.connect(fn(on: Bool) { for b in this.last { this.showProblem(b) } })
+    }
+    fn controls() -> [ui.Control] {
+        let list: [ui.Control] = [this.canvas, this.outline, this.pages, this.leftEdge, this.rightEdge, this.splitEdge, this.views]
+        return list
+    }
+    private fn offer(place: Vec2, hits: [parts.Hit]) { let menu = this.menu; menu(place, hits, 150) }
+    fn knows(file: String) -> Bool { return strings.endsWith(strings.lower(file), ".ui") }
+    fn modeOf(file: String) -> String { return match this.knows(file) { true => this.modes.get(file) ?? "design", false => "text" } }
+    fn bookOf(file: String) -> [book.Book] { return match this.books.get(file) { Some(b) => [b], None => [] } }
+    fn setMode(file: String, mode: String) { this.modes.set(file, mode); for b in this.bookOf(file) { b.zoom = 0 } }
+
+    // What belongs to a page
+    private fn walk(folder: String, ends: [String], into: [String], depth: Int) {
+        for name in match fs.list(folder) { Ok(list) => list, Err(_) => [] } {
+            if strings.startsWith(name, ".") || name == "rook_modules" || name == "build" || into.length > 3000 { continue }
+            let full = path.join(folder, name)
+            if disk.isFolder(full) { if depth < 8 { this.walk(full, ends, into, depth + 1) } continue }
+            for end in ends { if strings.endsWith(strings.lower(name), end) { into.push(full) } }
+        }
+    }
+    private fn assetsOf(file: String) -> String {
+        let own = path.join(this.project, "assets")
+        return match strings.startsWith(file, own + "/") { true => own, false => path.parent(file) }
+    }
+    fn open(sheet: parts.Sheet) {
+        if this.books.contains(sheet.path) { return }
+        let folder = this.assetsOf(sheet.path)
+        if this.root != folder || this.files.length == 0 { this.root = folder; this.files = [book.Files(folder, "project${this.books.keys().length + 10}")] }
+        let made = book.Book(sheet, folder, disk.inside(sheet.path, folder), this.files[0])
+        made.fetch = fn(file: String) -> [parts.Sheet] { let fetch = this.fetch; return fetch(file) }
+        for file in this.sheetsIn(folder) { made.sheets.push(disk.inside(file, folder)) }
+        let sources: [String] = []
+        this.walk(this.project, [".rook"], sources, 0)
+        var styles: [String] = []
+        var pieces: [String] = []
+        var size = Vec2(0, 0)
+        for file in sources {
+            let text = match fs.readText(file) { Ok(text) => text, Err(_) => "" }
+            if size.x == 0 { size = sizeIn(text) }
+            if styles.length > 0 { continue }
+            for names in callsIn(text, "panels.page(") {
+                if names.length == 0 || names[0] != made.name { continue }
+                for name in names { if strings.endsWith(name, ".style") { styles.push(name) } else if name != made.name && strings.endsWith(name, ".ui") { pieces.push(name) } }
+            }
+        }
+        if styles.length == 0 { for name in made.sheets { if strings.replace(name, ".style", "") == strings.replace(made.name, ".ui", "") { styles = [name] } } }
+        if size.x < 16 || size.y < 16 { size = Vec2(640, 360) }
+        made.screens = [book.Screen("Game", size.x, size.y)]
+        if size.x > size.y { made.screens.push(book.Screen("Phone", floor(size.y * 20 / 9), size.y)) }
+        this.recall(made, styles, pieces)
+        sheet.linked = collections.filter(made.linked(), fn(other: parts.Sheet) -> Bool { return other != sheet })
+        this.books.set(sheet.path, made)
+    }
+    private fn sheetsIn(folder: String) -> [String] { let list: [String] = []; this.walk(folder, [".style"], list, 0); return list }
+    fn forget(file: String) { _ = this.books.remove(file) }
+    fn clear() { this.books = collections.Map<String, book.Book>(); this.files = []; this.root = "" }
+    fn uses(sheet: parts.Sheet) -> Bool {
+        for file in this.books.keys() { for b in this.bookOf(file) { for item in b.styles { if item.sheet == sheet { return true } } for item in b.pieces { if item.sheet == sheet { return true } } } }
+        return false
+    }
+
+    // Samples, screens and sheets of a page stay in the folder .caside of the project.
+    private fn memory(b: book.Book) -> String { return path.join(this.project, ".caside/${strings.replace(strings.replace(disk.inside(b.sheet.path, this.project), "/", "."), "\\", ".")}.json") }
+    private fn recall(b: book.Book, styles: [String], pieces: [String]) {
+        var worn = styles
+        match json.parse(match fs.readText(this.memory(b)) { Ok(text) => text, Err(_) => "" }) {
+            Ok(value) => {
+                match value {
+                    Object(all) => {
+                        match all.get("data") { Some(data) => { b.data = data }, None => {} }
+                        match all.get("styles") { Some(list) => { match list { Array(items) => {
+                            let names: [String] = []
+                            for item in items { match item { Text(name) => { if collections.contains(b.sheets, name) { names.push(name) } }, _ => {} } }
+                            if names.length > 0 { worn = names }
+                        }, _ => {} } }, None => {} }
+                        match all.get("background") { Some(color) => { match color { Text(text) => { if fields.isColor(text) { b.ground = gfx.hex(text).rgb } }, _ => {} } }, None => {} }
+                        match all.get("screens") { Some(list) => { match list { Array(items) => {
+                            let screens: [book.Screen] = []
+                            for item in items {
+                                let w = strings.parseFloat(book.sampled(item, "width")) ?? 0
+                                let h = strings.parseFloat(book.sampled(item, "height")) ?? 0
+                                if w >= 16 && h >= 16 && w <= 8000 && h <= 8000 { screens.push(book.Screen(book.sampled(item, "name"), w, h)) }
+                            }
+                            if screens.length > 0 { b.screens = screens }
+                        }, _ => {} } }, None => {} }
+                    }
+                    _ => {}
+                }
+            }
+            Err(_) => {}
+        }
+        b.dress(worn, pieces)
+        b.kept = true
+    }
+    private fn remember(b: book.Book) {
+        b.kept = true
+        let all = collections.Map<String, json.Value>()
+        all.set("data", b.data)
+        all.set("styles", json.Value.Array(collections.map(b.styleNames(), fn(name: String) -> json.Value { return json.Value.Text(name) })))
+        all.set("background", json.Value.Text("#" + pages.hexOf(b.ground)))
+        all.set("screens", json.Value.Array(collections.map(b.screens, fn(screen: book.Screen) -> json.Value {
+            let item = collections.Map<String, json.Value>()
+            item.set("name", json.Value.Text(screen.name))
+            item.set("width", json.Value.Number(canvas.short(screen.width)))
+            item.set("height", json.Value.Number(canvas.short(screen.height)))
+            return json.Value.Object(item)
+        })))
+        let file = this.memory(b)
+        _ = fs.createDirs(path.parent(file))
+        _ = disk.store(file, book.written(json.Value.Object(all)) + "\n")
+    }
+
+    // Menus
+    private fn commands() { for b in this.last { this.offer(Vec2(mouseX(), mouseY()), this.canvas.commands(b)) } }
+    private fn wear(b: book.Book, names: [String]) {
+        b.dress(names, b.pieceNames())
+        b.kept = false
+        b.sheet.linked = collections.filter(b.linked(), fn(other: parts.Sheet) -> Bool { return other != b.sheet })
+    }
+    private fn pickSkin(place: Vec2) {
+        for b in this.last {
+            let hits: [parts.Hit] = []
+            let worn = b.styleNames()
+            for name in b.sheets {
+                let base = worn.length > 1 && collections.contains(worn, name) && worn[worn.length - 1] != name
+                if base { continue }
+                hits.push(parts.Hit(name, "", match worn.length > 0 && worn[worn.length - 1] == name { true => "✓", false => "" }, fn() {
+                    let next = collections.map(worn, fn(old: String) -> String { return old })
+                    if next.length == 0 { next.push(name) } else { next[next.length - 1] = name }
+                    this.wear(b, next)
+                }))
+            }
+            hits.push(parts.Hit("New style sheet…", "", "", fn() { this.newSheet(b) }))
+            this.offer(place, hits)
+        }
+    }
+    private fn addSheet() {
+        for b in this.last {
+            let hits: [parts.Hit] = []
+            for name in b.sheets { if !collections.contains(b.styleNames(), name) { hits.push(parts.Hit(name, "", "", fn() { let next = b.styleNames(); next.push(name); this.wear(b, next) })) } }
+            hits.push(parts.Hit("New style sheet…", "", "", fn() { this.newSheet(b) }))
+            this.offer(Vec2(mouseX(), mouseY()), hits)
+        }
+    }
+    private fn newSheet(b: book.Book) {
+        let ask = this.name
+        ask("Name of the style sheet", fn(name: String) {
+            var file = strings.trim(name)
+            if file == "" { return }
+            if !strings.endsWith(file, ".style") { file += ".style" }
+            let full = path.join(b.folder, file)
+            let say = this.say
+            if disk.exists(full) { say("${file} already exists"); return }
+            match disk.store(full, "") { Ok(_) => {}, Err(message) => { say(message); return } }
+            b.sheets.push(file)
+            let next = b.styleNames()
+            next.push(file)
+            this.wear(b, next)
+        })
+    }
+    private fn pickScreens(place: Vec2) {
+        for b in this.last {
+            let high = match b.screens.length { 0 => 360.0, _ => min(b.screens[0].width, b.screens[0].height) }
+            let hits: [parts.Hit] = []
+            for screen in [book.Screen("Phone", floor(high * 20 / 9), high), book.Screen("Phone upright", high, floor(high * 20 / 9)), book.Screen("Tablet", floor(high * 4 / 3), high),
+                book.Screen("Laptop", floor(high * 16 / 10), high), book.Screen("Wide screen", floor(high * 21 / 9), high)] {
+                var there = false
+                for old in b.screens { if old.name == screen.name { there = true } }
+                hits.push(parts.Hit(screen.name, "", match there { true => "✓", false => "${int(screen.width)} × ${int(screen.height)}" }, fn() {
+                    if there { if b.screens.length > 1 { b.show(collections.filter(b.screens, fn(old: book.Screen) -> Bool { return old.name != screen.name })) } }
+                    else { let next = collections.map(b.screens, fn(old: book.Screen) -> book.Screen { return old }); next.push(screen); b.show(next) }
+                    b.zoom = 0
+                }))
+            }
+            this.offer(place, hits)
+        }
+    }
+    private fn tint(cell: fields.Cell) {
+        let names: [fields.Option] = []
+        for b in this.last {
+            for board in b.boards {
+                let sheet = board.page.rules()
+                for name in sheet.variableNames() { for value in sheet.variable(name) { let color = match sheet.evaluate(value) { Ok(text) => text, Err(_) => "" }; if fields.isColor(color) { names.push(fields.Option("\$" + name, name, color)) } } }
+                break
+            }
+            // Attributes cannot use variables.
+            if b.target == "" && !cell.mono { for i in 0..names.length { names[i] = fields.Option(names[i].icon, names[i].name, names[i].icon) } }
+        }
+        this.picker.open(cell, mouseX(), mouseY(), names)
+        let focus = this.focus
+        focus(this.picker.field)
+    }
+    private fn link(name: String) {
+        for b in this.last {
+            let hits: [parts.Hit] = []
+            let search = this.search
+            if name == "src" {
+                let pictures: [String] = []
+                this.walk(b.folder, [".png", ".jpg", ".jpeg", ".webp"], pictures, 0)
+                for file in pictures { let own = disk.inside(file, b.folder); hits.push(parts.Hit(own, "", "", fn() { _ = b.give("src", own) }, "file")) }
+                search("Choose a picture", hits)
+                return
+            }
+            let sources: [String] = []
+            this.walk(path.join(this.project, "src"), [".rook"], sources, 0)
+            var data = ""
+            for e in b.at(b.first()) { data = e.get("data") }
+            for file in sources {
+                for line in strings.split(match fs.readText(file) { Ok(text) => text, Err(_) => "" }, "\n") {
+                    let clean = strings.trim(line)
+                    if !strings.startsWith(clean, "fn ") || strings.startsWith(line, "fn main") { continue }
+                    let rest = substring(clean, 3, clean.length - 3)
+                    let open = strings.indexOf(rest, "(") ?? -1
+                    if open <= 0 || strings.contains(substring(rest, 0, open), "<") { continue }
+                    let close = strings.indexOf(rest, ")") ?? open + 1
+                    let call = match strings.startsWith(line, "fn ") || data == "" { true => "", false => data + "." } + substring(rest, 0, open) + "()"
+                    hits.push(parts.Hit(substring(rest, 0, close + 1), path.name(file), "", fn() { _ = b.give(name, call) }, "code"))
+                }
+            }
+            search("Choose what ${name} runs", hits)
+        }
+    }
+    fn quick() {
+        for b in this.last {
+            let hits: [parts.Hit] = []
+            for group in outline.kinds() { for kind in group.1 { hits.push(parts.Hit(kind.name, group.0, "", fn() { b.put([b.unnamed(kind.source)]) })) } }
+            for e in outline.templatesOf(b) { hits.push(parts.Hit(e.get("name"), "Template", "", fn() { b.put([outline.useOf(e)]) })) }
+            let search = this.search
+            search("Add an element", hits)
+        }
+    }
+    private fn showProblem(b: book.Book) {
+        var file = b.sheet.path
+        var place = b.problem
+        for item in b.styles { if strings.startsWith(place, item.name + ":") { file = item.sheet.path; place = substring(place, item.name.length + 1, place.length - item.name.length - 1) } }
+        for item in b.pieces { if strings.startsWith(place, item.name + ":") { file = item.sheet.path; place = substring(place, item.name.length + 1, place.length - item.name.length - 1) } }
+        if strings.startsWith(place, b.name + ":") { place = substring(place, b.name.length + 1, place.length - b.name.length - 1) }
+        let line = strings.parseInt(strings.split(place, ":")[0]) ?? 1
+        if file == b.sheet.path && this.modeOf(file) == "design" { this.setMode(file, "split") }
+        let show = this.show
+        show(file, later(0, line - 1))
+    }
+
+    // Places everything and returns the room for the text.
+    fn place(file: String, room: Box, compact: Bool) -> Box {
+        let mode = this.modeOf(file)
+        this.last = match mode { "text" => [], _ => this.bookOf(file) }
+        let on = this.last.length > 0
+        this.canvas.books = this.last
+        this.outline.books = this.last
+        this.pages.books = this.last
+        for control in this.controls() { control.visible = on }
+        this.views.visible = this.knows(file) && !compact
+        this.views.mode = mode
+        if !on { return room }
+        var x = room.x
+        var wide = room.w
+        this.outline.visible = !compact && room.w > 760
+        this.leftEdge.visible = this.outline.visible
+        if this.outline.visible {
+            this.outline.place(x, room.y, this.left, room.h)
+            this.leftEdge.place(x + this.left - 3, room.y, 7, room.h)
+            x += this.left + 1
+            wide -= this.left + 1
+        }
+        let right = min(this.right, room.w * 0.45)
+        this.pages.place(room.x + room.w - right, room.y, right, room.h)
+        this.rightEdge.place(room.x + room.w - right - 3, room.y, 7, room.h)
+        this.rightEdge.visible = !compact
+        wide -= right
+        this.splitEdge.visible = mode == "split"
+        if mode != "split" { this.canvas.place(x, room.y, wide, room.h); return Box(0, 0, 0, 0) }
+        let own = floor(wide * (1 - this.half))
+        this.canvas.place(x, room.y, own, room.h)
+        this.splitEdge.place(x + own - 3, room.y, 7, room.h)
+        return Box(x + own + 1, room.y, wide - own - 1, room.h)
+    }
+    fn wire() { this.splitEdge.moved.connect(fn(by: Float) { this.half = clamp(this.half - by / max(1, this.canvas.width / max(0.05, 1 - this.half)), 0.15, 0.85) }) }
+    fn step(seconds: Float) {
+        this.clock += seconds
+        let look = this.clock > 1
+        if look { this.clock = 0 }
+        for b in this.last {
+            b.shape = clamp((this.canvas.width - 64) / max(1, this.canvas.height - 120), 0.4, 4)
+            b.hold(this.pages.changing || this.picker.changing || this.canvas.adjusting())
+            b.sync()
+            this.follow(b)
+            b.lay(seconds)
+            if look && !b.kept && !this.pages.busy() { this.remember(b) }
+            if look && b.files.refresh() { b.touch() }
+        }
+    }
+    fn restless() -> Bool { for b in this.last { return b.moves } return false }
+    // The cursor in the text and the chosen element stay together.
+    private fn follow(b: book.Book) {
+        if this.modeOf(b.sheet.path) != "split" { this.spot = -1; return }
+        let document = b.sheet.document
+        let text = document.text()
+        let at = offsetOf(text, document.caret)
+        let key = strings.join(b.chosen, " ")
+        if this.picked != key {
+            this.picked = key
+            for e in b.elements() {
+                if at < e.from || at > e.to || b.chosen.length > 1 || keyAround(b, at) != b.chosen[0] { let place = book.placeIn(text, e.from); document.select(place, place) }
+                break
+            }
+            this.spot = offsetOf(text, document.caret)
+            return
+        }
+        if at == this.spot { return }
+        this.spot = at
+        if b.draft.problem != "" { return }
+        let around = keyAround(b, at)
+        if around != "" && !collections.contains(b.chosen, around) { b.choose([around]); this.picked = around }
+    }
+    fn shape() -> String {
+        if this.leftEdge.used() || this.rightEdge.used() || this.splitEdge.used() || this.pages.drags() { return "resize-x" }
+        for field in [this.pages.field, this.outline.field, this.picker.field] { if field.visible && field.hovered { return "text" } }
+        return this.canvas.shape()
+    }
+}
+private fn later(a: Int, b: Int) -> Int { return match a > b { true => a, false => b } }
+private fn keyAround(b: book.Book, at: Int) -> String { for e in b.draft.around(at) { return b.keyAt(e.from) } return "" }
+fn offsetOf(text: String, place: code.Place) -> Int {
+    var at = 0
+    var line = 0
+    while line < place.line { match strings.indexOf(text, "\n", at) { Some(found) => { at = found + 1; line += 1 }, None => { return at + place.column } } }
+    return at + place.column
+}
+// The texts between the brackets of every such call.
+private fn callsIn(text: String, call: String) -> [[String]] {
+    let result: [[String]] = []
+    var from = 0
+    while true {
+        let at = strings.indexOf(text, call, from) ?? -1
+        if at < 0 { return result }
+        let end = strings.indexOf(text, ")", at) ?? text.length
+        let parts = strings.split(substring(text, at, end - at), "\"")
+        let names: [String] = []
+        for i in 0..parts.length { if i % 2 == 1 { names.push(parts[i]) } }
+        result.push(names)
+        from = end
+    }
+    return result
+}
+// The size of the canvas that a program asks for.
+private fn sizeIn(text: String) -> Vec2 {
+    for call in ["GameConfig(", "run(", "window("] {
+        var from = 0
+        while true {
+            let at = strings.indexOf(text, call, from) ?? -1
+            if at < 0 { break }
+            from = at + call.length
+            var numbers: [Float] = []
+            for part in strings.split(substring(text, from, int(min(120, text.length - from))), ",") {
+                let value = strings.parseInt(strings.trim(strings.split(part, ")")[0])) ?? 0
+                if value >= 16 { numbers.push(value) } else if numbers.length == 1 { numbers = [] }
+                if numbers.length == 2 { return Vec2(numbers[0], numbers[1]) }
+            }
+        }
+    }
+    return Vec2(0, 0)
+}

@@ -1,0 +1,641 @@
+namespace book
+// An open page with its styles: what is chosen, how it is shown, and every change of it.
+import bytes
+import collections
+import disk
+import fs
+import game
+import game.assets as assets
+import game.graphics as gfx
+import game.image as image
+import game.text as fonts
+import game.ui as ui
+import game.ui.code as code
+import json
+import panels
+import parts
+import path
+import strings
+
+class Screen { var name: String; var width: Float; var height: Float }
+
+// The pictures and fonts of the project. A missing one never stops the editor.
+class Files extends panels.Files {
+    private var folder: String
+    private var mount: String
+    private var manager: assets.AssetManager = assets.AssetManager()
+    private var pictures: collections.Map<String, assets.Ticket> = collections.Map<String, assets.Ticket>()
+    private var times: collections.Map<String, Int> = collections.Map<String, Int>()
+    private var typefaces: collections.Map<String, Bool> = collections.Map<String, Bool>()
+    private var blank: Int = 0
+    var missing: [String] = []
+    constructor(folder: String, mount: String) { this.folder = folder; this.mount = mount; assets.mount(mount, folder) }
+    private fn there(file: String) -> Bool {
+        let full = path.join(this.folder, file)
+        if file != "" && disk.exists(full) && !disk.isFolder(full) { return true }
+        if !collections.contains(this.missing, file) { this.missing.push(file) }
+        return false
+    }
+    private fn none() -> Int {
+        if this.blank == 0 {
+            let points: [Int] = []
+            for y in 0..16 { for x in 0..16 { let on = (x / 8 + y / 8) % 2 == 0; for part in match on { true => [200, 80, 160, 255], false => [48, 48, 56, 255] } { points.push(part) } } }
+            for data in match bytes.fromArray(points) { Ok(data) => [data], Err(_) => [] } { this.blank = image.create(16, 16, data) }
+        }
+        return this.blank
+    }
+    override fn picture(path: String) -> Int {
+        match this.pictures.get(path) { Some(ticket) => { return ticket.handle() }, None => {} }
+        if !this.there(path) { return this.none() }
+        let ticket = this.manager.load(assets.TEXTURE, "${this.mount}:${path}")
+        if ticket.error() != "" { if !collections.contains(this.missing, path) { this.missing.push(path) } return this.none() }
+        this.pictures.set(path, ticket)
+        this.times.set(path, this.timeOf(path))
+        return ticket.handle()
+    }
+    override fn font(path: String, pixels: Int) -> fonts.Font {
+        if !this.typefaces.contains(path) {
+            this.typefaces.set(path, this.there(path) && this.manager.load(assets.FONT, "${this.mount}:${path}").error() == "")
+        }
+        return match this.typefaces.get(path) ?? false { true => fonts.load("${this.mount}:${path}", pixels), false => fonts.load("inter.ttf", pixels) }
+    }
+    override fn play(path: String) {}
+    private fn timeOf(file: String) -> Int { return disk.changed(path.join(this.folder, file)) }
+    // Shows pictures that another program changed.
+    fn refresh() -> Bool {
+        var changed = false
+        for file in this.times.keys() {
+            let now = this.timeOf(file)
+            if now < 0 || now == (this.times.get(file) ?? 0) { continue }
+            this.times.set(file, now)
+            match this.pictures.get(file) { Some(ticket) => { changed = ticket.reload() || changed }, None => {} }
+        }
+        for file in this.missing { if disk.exists(path.join(this.folder, file)) { changed = true } }
+        if changed { this.missing = [] }
+        return changed
+    }
+}
+
+// The page on one screen.
+// Lays its controls out only when asked, not at every frame.
+class Calm extends ui.Root {
+    var asks: Bool = false
+    override fn reflow() { if this.asks { super.reflow() } }
+    fn lay() { this.asks = true; this.reflow(); this.asks = false }
+}
+class Board {
+    var screen: Screen
+    var page: panels.Preview
+    var x: Float = 0
+    var y: Float = 0
+    var root: Calm = Calm()
+    // The elements of the file by their place in it, from the back to the front.
+    var nodes: [(String, panels.Node)] = []
+
+    fn boxOf(key: String) -> [Box] {
+        for item in this.nodes { if item.0 == key && visible(item.1) { return [around(item.1.control)] } }
+        return []
+    }
+    fn nodeOf(key: String) -> [panels.Node] { for item in this.nodes { if item.0 == key { return [item.1] } } return [] }
+}
+fn around(control: ui.Control) -> Box { return Box(control.x, control.y, control.width, control.height) }
+fn visible(node: panels.Node) -> Bool {
+    if !node.control.visible { return false }
+    for outer in node.above { for item in node.page.nodeOf(outer) { return visible(item) } }
+    return true
+}
+
+// A style sheet, or a file with templates.
+class Part {
+    var name: String
+    var sheet: parts.Sheet
+    var memory: panels.MemoryFile
+    var seen: Int = -1
+    var templates: [panels.Element] = []
+}
+
+class Book {
+    var sheet: parts.Sheet
+    // The folder with the assets, and the name of the page in it.
+    var folder: String
+    var name: String
+    var files: Files
+    var styles: [Part] = []
+    var pieces: [Part] = []
+    // Every sheet of the project, for other skins.
+    var sheets: [String] = []
+    var draft: panels.Draft
+    // The last text without a mistake.
+    var whole: panels.Draft
+    var problem: String = ""
+    var boards: [Board] = []
+    var screens: [Screen] = []
+    // Places of the chosen elements, such as "0/2/1".
+    var chosen: [String] = []
+    var over: String = ""
+    var x: Float = 0
+    var y: Float = 0
+    // Zero shows everything at the next frame.
+    var zoom: Float = 0
+    // The states that the chosen elements show, or -1.
+    var state: Int = -1
+    var moves: Bool = false
+    var guides: Bool = true
+    var ground: Int = 0x14161a
+    var data: json.Value = json.Value.Null
+    // A <template> of the file that is shown in place of the page.
+    var template: String = ""
+    // The rule that changes go to, or empty for the attributes.
+    var target: String = ""
+    var kept: Bool = true
+    // Looks for a file of the project, open or not.
+    var fetch: fn(String) -> [parts.Sheet] = fn(file: String) -> [parts.Sheet] { return [] }
+    private var memory: panels.MemoryFile
+    private var seen: Int = -1
+    private var keys: collections.Map<Int, String> = collections.Map<Int, String>()
+    private var fresh: Int = 3
+    private var past: [parts.Sheet] = []
+    private var later: [parts.Sheet] = []
+    private var steps: [Int] = []
+    private var holding: Bool = false
+    private var gesture: Int = 1000
+
+    constructor(sheet: parts.Sheet, folder: String, name: String, files: Files) {
+        this.sheet = sheet
+        this.folder = folder
+        this.name = name
+        this.files = files
+        this.draft = panels.Draft("")
+        this.whole = this.draft
+        this.memory = panels.MemoryFile(name, "")
+    }
+    // The styles and templates by their names in the folder of the assets.
+    fn dress(styles: [String], pieces: [String]) {
+        this.styles = this.partsOf(styles)
+        this.pieces = this.partsOf(pieces)
+        this.boards = []
+        this.target = ""
+        this.follow()
+        this.sync()
+    }
+    private fn partsOf(names: [String]) -> [Part] {
+        let result: [Part] = []
+        for name in names {
+            let full = path.join(this.folder, name)
+            for sheet in this.fetch(full) { result.push(Part(name, sheet, panels.MemoryFile(name, sheet.document.text()))) }
+        }
+        return result
+    }
+    fn styleNames() -> [String] { return collections.map(this.styles, fn(item: Part) -> String { return item.name }) }
+    fn pieceNames() -> [String] { return collections.map(this.pieces, fn(item: Part) -> String { return item.name }) }
+    // All files that changes go to.
+    fn linked() -> [parts.Sheet] {
+        let result = [this.sheet]
+        for item in this.styles { result.push(item.sheet) }
+        return result
+    }
+    private fn follow() { this.steps = collections.map(this.linked(), fn(sheet: parts.Sheet) -> Int { return sheet.document.steps() }) }
+
+    // Reads what changed since the last frame, wherever that was.
+    fn sync() {
+        var changed = false
+        let linked = this.linked()
+        for i in 0..linked.length {
+            let now = linked[i].document.steps()
+            while this.steps[i] < now { this.past.push(linked[i]); this.steps[i] += 1; this.later = [] }
+            while this.steps[i] > now {
+                this.steps[i] -= 1
+                var k = this.past.length - 1
+                while k >= 0 { if this.past[k] == linked[i] { this.past.remove(k); break } k -= 1 }
+            }
+        }
+        for list in [this.styles, this.pieces] {
+            for item in list {
+                if item.seen == item.sheet.document.version { continue }
+                item.seen = item.sheet.document.version
+                item.memory.write(item.sheet.document.text())
+                item.templates = match strings.endsWith(item.name, ".ui") { true => collections.filter(panels.Draft(item.sheet.document.text()).roots, fn(e: panels.Element) -> Bool { return e.tag == "template" }), false => [] }
+                changed = true
+            }
+        }
+        if this.seen != this.sheet.document.version {
+            this.seen = this.sheet.document.version
+            let text = this.sheet.document.text()
+            this.draft = panels.Draft(text)
+            this.memory.write(text)
+            if this.draft.problem == "" {
+                this.whole = this.draft
+                this.keys = collections.Map<Int, String>()
+                for i in 0..this.draft.roots.length { this.note(this.draft.roots[i], "${i}") }
+                this.chosen = collections.filter(this.chosen, fn(key: String) -> Bool { return this.at(key).length > 0 })
+                if this.template != "" && !collections.contains(this.templates(), this.template) { this.template = "" }
+            }
+            changed = true
+        }
+        if this.boards.length != this.screens.length { this.build(); changed = true }
+        if changed { this.touch() }
+    }
+    private fn note(e: panels.Element, key: String) {
+        this.keys.set(e.from, key)
+        for i in 0..e.children.length { this.note(e.children[i], "${key}/${i}") }
+    }
+    fn templates() -> [String] {
+        let names: [String] = []
+        for e in this.whole.roots { if e.tag == "template" { names.push(e.get("name")) } }
+        return names
+    }
+    // The width of the canvas for each part of its height.
+    var shape: Float = 1.4
+    private fn build() {
+        this.boards = []
+        for screen in this.screens {
+            let page = panels.Preview(this.memory, collections.map(this.styles, fn(item: Part) -> assets.TextFile { return item.memory }),
+                collections.map(this.pieces, fn(item: Part) -> assets.TextFile { return item.memory }), this.files)
+            let board = Board(screen, page)
+            board.root.add(page)
+            this.boards.push(board)
+        }
+        // As many in a line as make all of them the largest.
+        var best = 0.0
+        for columns in 1..this.screens.length + 1 {
+            let spots: [Vec2] = []
+            var x = 0.0
+            var y = 0.0
+            var high = 0.0
+            var wide = 0.0
+            for i in 0..this.screens.length {
+                if i > 0 && i % columns == 0 { x = 0; y += high + 60; high = 0 }
+                spots.push(Vec2(x, y))
+                x += this.screens[i].width + 40
+                wide = max(wide, x - 40)
+                high = max(high, this.screens[i].height)
+            }
+            let size = min(this.shape / wide, 1 / (y + high))
+            if size <= best { continue }
+            best = size
+            for i in 0..spots.length { this.boards[i].x = spots[i].x; this.boards[i].y = spots[i].y }
+        }
+        // A file with nothing but templates shows the first one.
+        var pages = 0
+        for e in this.whole.roots { if e.tag != "template" { pages += 1 } }
+        let names = this.templates()
+        if pages == 0 && names.length > 0 && this.template == "" { this.template = names[0] }
+    }
+    fn show(screens: [Screen]) { this.screens = screens; this.boards = []; this.kept = false }
+    // The page has to be laid out again.
+    fn touch() { this.fresh = 3 }
+    fn lay(seconds: Float) {
+        if this.moves { this.touch() }
+        if this.fresh <= 0 { return }
+        this.fresh -= 1
+        for board in this.boards {
+            board.page.show(this.template)
+            board.page.use(this.data)
+            board.page.resize(board.screen.width, board.screen.height)
+            board.page.moves = this.moves
+            board.root.place(0, 0, board.screen.width, board.screen.height)
+            board.root.lay()
+            board.page.tick(match this.moves { true => seconds, false => 0.0 })
+            this.problem = board.page.problem
+            board.nodes = []
+            for node in board.page.elements() {
+                let key = this.keyOf(node)
+                if key != "" { board.nodes.push((key, node)) }
+                let forced = match collections.contains(this.chosen, key) { true => this.state, false => -1 }
+                if node.forced != forced { node.forced = forced; this.fresh = int(max(this.fresh, 2)) }
+            }
+        }
+        if this.draft.problem != "" { this.problem = this.draft.problem }
+    }
+    fn keyOf(node: panels.Node) -> String {
+        if node.element.length == 0 { return "" }
+        var e = node.element[0]
+        if e.user.length > 0 { e = e.user[0] }
+        if e.file != "" { return "" }
+        return this.keys.get(e.from) ?? ""
+    }
+
+    // The elements
+    fn at(key: String) -> [panels.Element] {
+        var list = this.whole.roots
+        var found: [panels.Element] = []
+        for part in strings.split(key, "/") {
+            let index = strings.parseInt(part) ?? -1
+            if index < 0 || index >= list.length { return [] }
+            found = [list[index]]
+            list = list[index].children
+        }
+        return found
+    }
+    fn elements() -> [panels.Element] {
+        let result: [panels.Element] = []
+        for key in this.chosen { for e in this.at(key) { result.push(e) } }
+        return result
+    }
+    fn keyAt(from: Int) -> String { return this.keys.get(from) ?? "" }
+    fn above(key: String) -> String { return match strings.lastIndexOf(key, "/") { Some(at) => substring(key, 0, at), None => "" } }
+    // Its number among its brothers.
+    fn indexOf(key: String) -> Int {
+        let parts = strings.split(key, "/")
+        return strings.parseInt(parts[parts.length - 1]) ?? 0
+    }
+    fn choose(keys: [String]) { this.chosen = keys; this.target = ""; this.touch() }
+    // Without the elements that lie inside of other chosen ones, in the order of the file.
+    fn outermost() -> [String] {
+        let result = collections.filter(this.chosen, fn(key: String) -> Bool {
+            for other in this.chosen { if other != key && strings.startsWith(key, other + "/") { return false } }
+            return true
+        })
+        collections.sort(result, fn(a: String, b: String) -> Bool { return this.placeOf(a) < this.placeOf(b) })
+        return result
+    }
+    private fn placeOf(key: String) -> Int { for e in this.at(key) { return e.from } return 0 }
+    fn main() -> [panels.Node] {
+        if this.chosen.length == 0 || this.boards.length == 0 { return [] }
+        return this.boards[0].nodeOf(this.chosen[0])
+    }
+
+    // Changes
+    fn hold(on: Bool) { if on && !this.holding { this.gesture += 1 } this.holding = on }
+    fn change(sheet: parts.Sheet, edits: [panels.Edit]) -> Bool {
+        if edits.length == 0 { return true }
+        let text = sheet.document.text()
+        let now = panels.edited(text, edits)
+        for edit in panels.difference(text, now) {
+            if !this.holding { sheet.document.pause() }
+            sheet.document.replace(placeIn(text, edit.from), placeIn(text, edit.to), edit.text, match this.holding { true => this.gesture, false => 0 })
+            if !this.holding { sheet.document.pause() }
+        }
+        this.sync()
+        return true
+    }
+    fn edit(edits: [panels.Edit]) -> Bool {
+        if this.draft.problem != "" { return false }
+        return this.change(this.sheet, edits)
+    }
+    // Sets an attribute of all chosen elements. An empty text takes it out.
+    fn give(name: String, value: String) -> Bool {
+        if this.draft.problem != "" { return false }
+        let edits: [panels.Edit] = []
+        for e in this.elements() {
+            if value != "" && !strings.contains(value, "{") && panels.problemOf(e.tag, name, value) != "" { return false }
+            if value == "" { for edit in this.draft.unset(e, name) { edits.push(edit) } }
+            else if this.draft.raw(e, name).length == 0 || this.draft.raw(e, name)[0] != value { edits.push(this.draft.set(e, name, value)) }
+        }
+        return this.edit(edits)
+    }
+    // Several attributes of one element at once.
+    fn giveAll(e: panels.Element, values: [(String, String)]) {
+        var text = this.draft.text
+        let from = e.from
+        for item in values {
+            let draft = panels.Draft(text)
+            for own in draft.at(from) {
+                if item.1 == "" { text = panels.edited(text, draft.unset(own, item.0)) } else { text = panels.edited(text, [draft.set(own, item.0, item.1)]) }
+            }
+        }
+        _ = this.change(this.sheet, panels.difference(this.draft.text, text))
+    }
+    fn styleOf(file: String) -> [Part] {
+        for item in this.styles { if file == item.name + ":" || file == "" { return [item] } }
+        return []
+    }
+    fn undo() { if this.past.length > 0 { let sheet = this.past[this.past.length - 1]; let later = this.later; if sheet.document.undo() { this.sync(); later.push(sheet); this.later = later } } }
+    fn redo() {
+        if this.later.length == 0 { return }
+        let later = this.later
+        let sheet = later.pop()
+        if sheet.document.redo() { this.sync(); this.later = later }
+    }
+    // Puts elements into another one and chooses them.
+    fn insert(into: String, index: Int, sources: [String], without: [String] = []) {
+        if this.draft.problem != "" || sources.length == 0 { return }
+        for parent in this.at(into) {
+            let at = this.draft.insert(parent, index, strings.join(sources, "\n"))
+            let gone: [Int] = []
+            for key in without { for e in this.at(key) { gone.push(match e.from >= at.from { true => e.from + at.text.length, false => e.from }) } }
+            let next = cleared(panels.edited(this.draft.text, [at]), gone, at.from + (strings.indexOf(at.text, "<") ?? 0))
+            if !this.edit(panels.difference(this.draft.text, next.0)) { return }
+            let first = this.keyAt(next.1)
+            if first == "" { return }
+            let above = this.above(first)
+            let start = this.indexOf(first)
+            let keys: [String] = []
+            for i in 0..sources.length { keys.push("${above}/${start + i}") }
+            this.choose(keys)
+        }
+    }
+    // Puts elements behind the chosen one, or into it if it is a box.
+    fn put(sources: [String], beside: Bool = false) {
+        if this.draft.problem != "" { return }
+        if this.whole.roots.length == 0 { this.start(sources); return }
+        var into = this.first()
+        var index = 0
+        if this.chosen.length > 0 {
+            let keys = this.outermost()
+            let key = keys[keys.length - 1]
+            into = key
+            for e in this.at(key) {
+                index = e.children.length
+                if beside && this.above(key) != "" || !holds(e.tag) { into = this.above(key); index = this.indexOf(key) + 1 }
+            }
+        } else { for e in this.at(into) { index = e.children.length } }
+        for e in this.at(into) { if !holds(e.tag) { return } }
+        this.insert(into, index, sources)
+    }
+    // The element that a new page starts with.
+    private fn start(sources: [String]) { _ = this.change(this.sheet, [panels.Edit(0, 0, strings.join(sources, "\n") + "\n")]); this.choose(["0"]) }
+    // The place of the page, or of the template that is shown.
+    fn first() -> String {
+        for i in 0..this.whole.roots.length {
+            let e = this.whole.roots[i]
+            if this.template == "" && e.tag != "template" { return "${i}" }
+            if this.template != "" && e.tag == "template" && e.get("name") == this.template { return "${i}" }
+        }
+        return "0"
+    }
+    fn sources() -> [String] {
+        let result: [String] = []
+        for key in this.outermost() { for e in this.at(key) { result.push(this.draft.source(e)) } }
+        return result
+    }
+    fn remove() {
+        if this.draft.problem != "" { return }
+        let keys = this.outermost()
+        let gone: [Int] = []
+        for key in keys { if this.above(key) != "" { for e in this.at(key) { gone.push(e.from) } } }
+        if gone.length == 0 { return }
+        let next = this.above(keys[0])
+        if this.edit(panels.difference(this.draft.text, cleared(this.draft.text, gone, 0).0)) { this.choose(match next { "" => [], _ => [next] }) }
+    }
+    fn duplicate() {
+        let keys = this.outermost()
+        if keys.length == 0 || this.above(keys[0]) == "" { return }
+        let last = keys[keys.length - 1]
+        // Two elements cannot share a name.
+        this.insert(this.above(last), this.indexOf(last) + 1, collections.map(this.sources(), fn(source: String) -> String { return this.unnamed(source) }))
+    }
+    // The text with new names where they exist already.
+    fn unnamed(source: String) -> String {
+        let draft = panels.Draft(source)
+        if draft.problem != "" { return source }
+        let used: [String] = []
+        for e in this.whole.all() { if e.get("id") != "" { used.push(e.get("id")) } }
+        let edits: [panels.Edit] = []
+        for e in draft.all() {
+            let id = e.get("id")
+            if id == "" || !collections.contains(used, id) { continue }
+            var count = 2
+            while collections.contains(used, "${id}-${count}") { count += 1 }
+            used.push("${id}-${count}")
+            edits.push(draft.set(e, "id", "${id}-${count}"))
+        }
+        return panels.edited(source, edits)
+    }
+    // Moves the chosen elements among their brothers.
+    fn shift(step: Int) {
+        let keys = this.outermost()
+        if keys.length == 0 { return }
+        let above = this.above(keys[0])
+        if above == "" { return }
+        for key in keys { if this.above(key) != above { return } }
+        var index = this.indexOf(keys[0]) - 1
+        if step > 0 { index = this.indexOf(keys[keys.length - 1]) + 2 }
+        for e in this.at(above) { if index < 0 || index > e.children.length { return } }
+        this.insert(above, index, this.sources(), keys)
+    }
+    fn wrap(tag: String) {
+        let keys = this.outermost()
+        if keys.length == 0 || this.draft.problem != "" { return }
+        let above = this.above(keys[0])
+        for key in keys { if this.above(key) != above { return } }
+        let inner = strings.replace(strings.join(this.sources(), "\n"), "\n", "\n    ")
+        let source = "<${tag}>\n    ${inner}\n</${tag}>"
+        if above == "" { for e in this.at(keys[0]) { if this.edit([this.draft.replace(e, source)]) { this.choose([keys[0]]) } } return }
+        this.insert(above, this.indexOf(keys[0]), [source], keys)
+    }
+    // Puts the elements inside in place of the box.
+    fn unwrap() {
+        if this.chosen.length != 1 { return }
+        let key = this.chosen[0]
+        for e in this.at(key) {
+            if e.children.length == 0 || this.above(key) == "" && e.children.length != 1 { return }
+            let sources = collections.map(e.children, fn(child: panels.Element) -> String { return this.draft.source(child) })
+            if this.above(key) == "" { if this.edit([this.draft.replace(e, sources[0])]) { this.choose([key]) } return }
+            this.insert(this.above(key), this.indexOf(key), sources, [key])
+        }
+    }
+    fn rename(tag: String) {
+        if this.draft.problem != "" { return }
+        let edits: [panels.Edit] = []
+        for e in this.elements() {
+            edits.push(panels.Edit(e.from + 1, e.from + 1 + e.tag.length, tag))
+            if e.inner >= 0 { edits.push(panels.Edit(e.close + 2, e.close + 2 + e.tag.length, tag)) }
+        }
+        _ = this.edit(edits)
+    }
+    // How many rows a list shows. Rows that have values keep them.
+    fn count(name: String, rows: Int) {
+        let items: [json.Value] = []
+        for value in found(this.data, segments(name)) { match value { Array(list) => { for item in list { items.push(item) } }, _ => {} } }
+        while items.length > max(0, rows) { items.pop() }
+        while items.length < min(200, rows) { items.push(json.Value.Null) }
+        this.sample(name, written(json.Value.Array(items)))
+    }
+    // A value for a piece of code. An empty text takes it out.
+    fn sample(name: String, value: String) {
+        this.data = store(this.data, segments(name), value)
+        this.kept = false
+        this.touch()
+    }
+}
+// The text without the elements that start at these places, and where another place is then.
+private fn cleared(text: String, places: [Int], mark: Int) -> (String, Int) {
+    var result = text
+    var at = mark
+    let sorted = collections.map(places, fn(place: Int) -> Int { return place })
+    collections.sort(sorted, fn(a: Int, b: Int) -> Bool { return a > b })
+    for place in sorted {
+        let draft = panels.Draft(result)
+        for e in draft.at(place) {
+            let edit = draft.remove(e)
+            if edit.from < at { at += edit.text.length - edit.to + edit.from }
+            result = panels.edited(result, [edit])
+        }
+    }
+    return (result, at)
+}
+// Whether elements can go into it.
+fn holds(tag: String) -> Bool { return panels.isBox(tag) || strings.contains(" template tab-view accordion split desk section field ", " ${tag} ") }
+fn placeIn(text: String, at: Int) -> code.Place {
+    let before = substring(text, 0, at)
+    let line = strings.split(before, "\n").length - 1
+    return code.Place(line, match strings.lastIndexOf(before, "\n") { Some(from) => at - from - 1, None => at })
+}
+
+// "game.picked().name" are three parts. A number in brackets is one, too.
+fn segments(name: String) -> [String] {
+    let result: [String] = []
+    var part = ""
+    var depth = 0
+    for letter in strings.chars(strings.trim(name)) {
+        if letter == "(" { depth += 1 }
+        if letter == ")" { depth -= 1 }
+        if depth == 0 && (letter == "." || letter == "[") { if part != "" { result.push(part) } part = match letter { "[" => "[", _ => "" }; continue }
+        if depth == 0 && letter == "]" { result.push(part + "]"); part = ""; continue }
+        part += letter
+    }
+    if part != "" { result.push(part) }
+    return result
+}
+// Whether sample data can hold a value for this code.
+fn plain(name: String) -> Bool {
+    for item in segments(name) { if strings.contains(item, " ") && !strings.contains(item, "(") { return false } }
+    for letter in ["+", "*", "/", "<", ">", "=", "!", "?", "&", "|", "\"", "match "] { if strings.contains(name, letter) { return false } }
+    return name != "" && !strings.contains("0123456789-(", substring(name, 0, 1))
+}
+private fn leaf(value: String) -> json.Value {
+    if value == "true" || value == "false" { return json.Value.Boolean(value == "true") }
+    match strings.parseFloat(value) { Some(_) => { if strings.trim(value) == value && value != "nan" && value != "inf" { return json.Value.Number(value) } }, None => {} }
+    match json.parse(value) { Ok(found) => { match found { Array(_) => { return found }, Object(_) => { return found }, _ => {} } }, Err(_) => {} }
+    return json.Value.Text(value)
+}
+private fn store(old: json.Value, names: [String], value: String) -> json.Value {
+    if names.length == 0 { return leaf(value) }
+    let rest: [String] = []
+    for i in 1..names.length { rest.push(names[i]) }
+    if strings.startsWith(names[0], "[") {
+        let index = int(clamp(strings.parseInt(substring(names[0], 1, names[0].length - 2)) ?? 0, 0, 200))
+        let items: [json.Value] = []
+        match old { Array(list) => { for item in list { items.push(item) } }, _ => {} }
+        while items.length <= index { items.push(json.Value.Null) }
+        items[index] = match rest.length == 0 && value == "" { true => json.Value.Null, false => store(items[index], rest, value) }
+        return json.Value.Array(items)
+    }
+    let fields = collections.Map<String, json.Value>()
+    match old { Object(before) => { for key in before.keys() { match before.get(key) { Some(item) => fields.set(key, item), None => {} } } }, _ => {} }
+    if rest.length == 0 && value == "" { _ = fields.remove(names[0]) } else { fields.set(names[0], store(fields.get(names[0]) ?? json.Value.Null, rest, value)) }
+    return json.Value.Object(fields)
+}
+fn written(value: json.Value) -> String { return match json.stringify(value) { Ok(text) => text, Err(_) => "" } }
+private fn found(data: json.Value, names: [String]) -> [json.Value] {
+    var now = data
+    for name in names {
+        var next: [json.Value] = []
+        match now {
+            Object(fields) => { match fields.get(name) { Some(value) => { next = [value] }, None => {} } }
+            Array(items) => { let index = strings.parseInt(strings.replace(strings.replace(name, "[", ""), "]", "")) ?? -1; if index >= 0 && index < items.length { next = [items[index]] } }
+            _ => {}
+        }
+        if next.length == 0 { return [] }
+        now = next[0]
+    }
+    return [now]
+}
+// The sample value of a piece of code as text.
+fn sampled(data: json.Value, name: String) -> String {
+    for value in found(data, segments(name)) {
+        return match value { Null => "", Boolean(on) => "${on}", Number(text) => text, Text(text) => text, Array(items) => "${items.length}", Object(_) => written(value) }
+    }
+    return ""
+}

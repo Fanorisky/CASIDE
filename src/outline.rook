@@ -1,0 +1,319 @@
+namespace outline
+// The elements of a page as a tree, and the list of those that can be added.
+import book
+import canvas
+import collections
+import game
+import game.events as events
+import game.graphics as gfx
+import game.input as input
+import game.ui as ui
+import look
+import panels
+import parts
+import strings
+
+struct Kind { var name: String; var source: String; var words: String }
+// What a new element looks like at first.
+fn kinds() -> [(String, [Kind])] {
+    return [
+        ("Boxes", [Kind("Column", "<column spacing=\"6\" padding=\"8\"/>", "vertical stack"), Kind("Row", "<row spacing=\"6\" items-y=\"center\"/>", "horizontal line"),
+            Kind("Panel", "<panel width=\"120\" height=\"80\"/>", "layer free anchor"), Kind("Grid", "<grid columns=\"3\" spacing=\"4\"/>", "table cells"),
+            Kind("Scroll", "<scroll width=\"140\" height=\"100\" spacing=\"4\"/>", "area"), Kind("Space", "<space grow=\"1\"/>", "gap filler")]),
+        ("Text and pictures", [Kind("Label", "<label>Text</label>", "text"), Kind("Heading", "<heading>Title</heading>", "title"), Kind("Image", "<image src=\"\" width=\"32\" height=\"32\"/>", "picture icon"),
+            Kind("Link", "<link url=\"https://\">Link</link>", "url")]),
+        ("Controls", [Kind("Button", "<button>Button</button>", "click"), Kind("Checkbox", "<checkbox>Option</checkbox>", "check"), Kind("Switch", "<switch>Option</switch>", "toggle"),
+            Kind("Slider", "<slider value=\"0.5\"/>", "range value"), Kind("Number", "<number min=\"0\" max=\"100\" value=\"10\"/>", "field"), Kind("Input", "<input placeholder=\"Name\"/>", "text field"),
+            Kind("Area", "<area placeholder=\"Message\"/>", "long text field"), Kind("Dropdown", "<dropdown><item>One</item><item>Two</item></dropdown>", "choice select"),
+            Kind("Tabs", "<tabs><item>One</item><item>Two</item></tabs>", "pages choice"), Kind("Radio", "<radio><item>One</item><item>Two</item></radio>", "choice"),
+            Kind("Stepper", "<stepper><item>Low</item><item>High</item></stepper>", "choice arrows"), Kind("Color", "<color value=\"#3db7a0\"/>", "picker")]),
+        ("Game", [Kind("Progress", "<progress value=\"0.6\"/>", "bar health"), Kind("Meter", "<meter value=\"0.6\" label=\"60\"/>", "bar health"), Kind("Cooldown", "<cooldown seconds=\"3\" width=\"40\" height=\"40\"/>", "skill")]),
+        ("Lists and windows", [Kind("List", "<list each=\"item in game.items\" row-height=\"24\" spacing=\"2\" height=\"120\">\n    <label>{item.name}</label>\n</list>", "rows data"),
+            Kind("Tab view", "<tab-view>\n    <page title=\"One\"/>\n    <page title=\"Two\"/>\n</tab-view>", "pages"), Kind("Card", "<card title=\"Card\" padding=\"8\"/>", "box title"),
+            Kind("Accordion", "<accordion>\n    <section title=\"One\"/>\n</accordion>", "folds"), Kind("Form", "<form spacing=\"6\"/>", "fields check")])
+    ]
+}
+
+private class Line {
+    var key: String
+    var e: panels.Element
+    var depth: Int
+    var above: Bool
+}
+
+class Outline extends parts.Part {
+    var books: [book.Book] = []
+    var field: ui.TextInput = ui.TextInput(0, 0, 0, 0)
+    // The element that the pointer took from the list of new ones.
+    var brought: events.Signal<String> = events.Signal<String>()
+    var asked: events.Signal<Bool> = events.Signal<Bool>()
+    var split: Float = 0.52
+    private var lines: [Line] = []
+    private var closed: [String] = []
+    private var scroll: Float = 0
+    private var low: Float = 0
+    private var followed: String = ""
+    private var grip: String = ""
+    private var heldY: Float = 0
+    private var moving: Bool = false
+    private var into: [(String, Int, Float, Int)] = []
+    private var taken: [Kind] = []
+    private var takenX: Float = 0
+    private var dividing: Bool = false
+
+    constructor(style: look.Look) {
+        super(style)
+        this.focusable = true
+        this.field.maxBytes = 64
+        this.field.skin = [parts.FlatSkin()]
+        this.add(this.field)
+    }
+    override fn holdsPointer() -> Bool { return true }
+    override fn keepsFocus() -> Bool { return true }
+    private fn middle() -> Float { return floor(this.y + this.height * this.split) }
+    override fn arrange() { this.field.place(this.x + 32, this.middle() + 32, this.width - 48, 24) }
+
+    private fn collect(b: book.Book) {
+        this.lines = []
+        let only = b.first()
+        for i in 0..b.whole.roots.length {
+            if b.template != "" && "${i}" != only || b.template == "" && b.whole.roots[i].tag == "template" { continue }
+            this.walk(b, "${i}", b.whole.roots[i], 0)
+        }
+    }
+    private fn walk(b: book.Book, key: String, e: panels.Element, depth: Int) {
+        this.lines.push(Line(key, e, depth, e.children.length > 0))
+        if collections.contains(this.closed, key) { return }
+        for i in 0..e.children.length { this.walk(b, "${key}/${i}", e.children[i], depth + 1) }
+    }
+    private fn top() -> Float { return this.y + 32 }
+    private fn room() -> Float { return max(1, this.middle() - this.top()) }
+    private fn at(y: Float) -> Int { return int(floor((y - this.top() + this.scroll) / this.look.row())) }
+
+    // Everything that can be added, as boxes of two columns.
+    private fn shelf() -> [(Box, String, [Kind])] {
+        let result: [(Box, String, [Kind])] = []
+        let wanted = strings.lower(strings.trim(this.field.value))
+        let wide = floor((this.width - 20) / 2)
+        var y = 0.0
+        for group in kinds() {
+            let found = collections.filter(group.1, fn(kind: Kind) -> Bool { return wanted == "" || strings.contains(strings.lower(kind.name + " " + kind.words), wanted) })
+            if found.length == 0 { continue }
+            result.push((Box(this.x + 12, y, this.width, 24), group.0, []))
+            y += 24
+            for i in 0..found.length { result.push((Box(this.x + 8 + i % 2 * (wide + 4), y + i / 2 * 30, wide, 27), "", [found[i]])) }
+            y += (found.length + 1) / 2 * 30 + 6
+        }
+        for b in this.books {
+            let own: [Kind] = []
+            for e in templatesOf(b) { if wanted == "" || strings.contains(strings.lower(e.get("name")), wanted) { own.push(Kind(e.get("name"), useOf(e), "template")) } }
+            if own.length == 0 { continue }
+            result.push((Box(this.x + 12, y, this.width, 24), "Templates", []))
+            y += 24
+            for i in 0..own.length { result.push((Box(this.x + 8 + i % 2 * (wide + 4), y + i / 2 * 30, wide, 27), "", [own[i]])) }
+            y += (own.length + 1) / 2 * 30 + 6
+        }
+        return result
+    }
+    private fn shelfTop() -> Float { return this.middle() + 62 }
+
+    override fn update() {
+        for b in this.books {
+            this.collect(b)
+            let row = this.look.row()
+            if b.chosen.length > 0 && b.chosen[0] != this.followed { this.followed = b.chosen[0]; this.follow(b) }
+            if b.chosen.length == 0 { this.followed = "" }
+            let edge = Box(this.x, this.middle() - 3, this.width, 7)
+            if this.hovered && pressed("mouse1") && edge.contains(mouseX(), mouseY()) { this.dividing = true; return }
+            if this.dividing {
+                this.split = clamp((mouseY() - this.y) / max(1, this.height), 0.15, 0.85)
+                if !down("mouse1") { this.dividing = false }
+                return
+            }
+            let upper = this.hovered && mouseY() < this.middle() && mouseY() >= this.top()
+            if upper { this.scroll -= mouseWheelY() * row * 3 } else if this.hovered { this.low -= mouseWheelY() * 72 }
+            this.scroll = clamp(this.scroll, 0, max(0, this.lines.length * row + 8 - this.room()))
+            this.lower(b)
+            if this.grip != "" { this.carry(b); continue }
+            if upper {
+                let index = this.at(mouseY())
+                let known = index >= 0 && index < this.lines.length
+                b.over = match known { true => this.lines[index].key, false => "" }
+                if pressed("mouse1") && known {
+                    let line = this.lines[index]
+                    let left = this.x + 8 + line.depth * 14
+                    if line.above && mouseX() >= left - 2 && mouseX() < left + 14 { this.fold(line.key); continue }
+                    if input.modifier("shift") || input.modifier("ctrl") {
+                        if collections.contains(b.chosen, line.key) { b.choose(collections.filter(b.chosen, fn(key: String) -> Bool { return key != line.key })) }
+                        else { let all = [line.key]; for key in b.chosen { all.push(key) } b.choose(all) }
+                    } else { if !collections.contains(b.chosen, line.key) { b.choose([line.key]) } this.grip = line.key; this.heldY = mouseY(); this.moving = false }
+                }
+                if pressed("mouse3") {
+                    if known && !collections.contains(b.chosen, this.lines[index].key) { b.choose([this.lines[index].key]) }
+                    this.asked.emit(true)
+                }
+            }
+            if this.focused && !this.field.focused { this.keys(b) }
+        }
+    }
+    private fn fold(key: String) {
+        if collections.contains(this.closed, key) { this.closed = collections.filter(this.closed, fn(old: String) -> Bool { return old != key }) } else { this.closed.push(key) }
+    }
+    private fn follow(b: book.Book) {
+        let key = b.chosen[0]
+        this.closed = collections.filter(this.closed, fn(old: String) -> Bool { return !strings.startsWith(key, old + "/") })
+        this.collect(b)
+        for i in 0..this.lines.length {
+            if this.lines[i].key != key { continue }
+            let y = i * this.look.row()
+            this.scroll = clamp(this.scroll, min(y, y + this.look.row() + 8 - this.room()), y)
+        }
+    }
+    private fn keys(b: book.Book) {
+        if this.lines.length == 0 || b.chosen.length == 0 { return }
+        var index = 0
+        for i in 0..this.lines.length { if this.lines[i].key == b.chosen[0] { index = i } }
+        let line = this.lines[index]
+        if ui.typed("down") && index + 1 < this.lines.length { b.choose([this.lines[index + 1].key]) }
+        if ui.typed("up") && index > 0 { b.choose([this.lines[index - 1].key]) }
+        let shut = collections.contains(this.closed, line.key)
+        if pressed("left") { if line.above && !shut { this.fold(line.key) } else if b.above(line.key) != "" { b.choose([b.above(line.key)]) } }
+        if pressed("right") && line.above { if shut { this.fold(line.key) } else { b.choose(["${line.key}/0"]) } }
+        if pressed("delete") || pressed("backspace") { b.remove() }
+    }
+    // Moves lines of the tree to another place.
+    private fn carry(b: book.Book) {
+        if abs(mouseY() - this.heldY) > 4 { this.moving = true }
+        this.into = []
+        if this.moving && b.above(this.grip) != "" {
+            let row = this.look.row()
+            let place = (mouseY() - this.top() + this.scroll) / row
+            let index = int(clamp(floor(place), 0, max(0, this.lines.length - 1)))
+            let line = this.lines[index]
+            let part = place - index
+            var inner = false
+            for own in b.outermost() { if line.key == own || strings.startsWith(line.key, own + "/") { inner = true } }
+            if !inner {
+                let box = book.holds(line.e.tag)
+                if box && (part > 0.3 && part < 0.7 || b.above(line.key) == "") { this.into = [(line.key, line.e.children.length, index * row, line.depth + 1)] }
+                else if part < 0.5 { this.into = [(b.above(line.key), b.indexOf(line.key), index * row, line.depth)] }
+                else if box && line.above && !collections.contains(this.closed, line.key) { this.into = [(line.key, 0, (index + 1) * row, line.depth + 1)] }
+                else { this.into = [(b.above(line.key), b.indexOf(line.key) + 1, (index + 1) * row, line.depth)] }
+            }
+        }
+        if down("mouse1") { return }
+        if this.moving { for place in this.into { b.insert(place.0, place.1, b.sources(), b.outermost()) } }
+        else if b.chosen.length > 1 { b.choose([this.grip]) }
+        this.grip = ""
+        this.into = []
+    }
+    private fn lower(b: book.Book) {
+        var end = 0.0
+        let shelf = this.shelf()
+        for item in shelf { end = max(end, item.0.y + item.0.h) }
+        this.low = clamp(this.low, 0, max(0, end + 8 - (this.y + this.height - this.shelfTop())))
+        if this.taken.length > 0 {
+            if abs(mouseX() - this.takenX) > 5 || abs(mouseY() - this.heldY) > 5 { this.brought.emit(this.taken[0].source); this.taken = []; return }
+            if !down("mouse1") { b.put([b.unnamed(this.taken[0].source)]); this.taken = [] }
+            return
+        }
+        if !this.hovered || !pressed("mouse1") || mouseY() < this.shelfTop() { return }
+        for item in shelf {
+            let box = Box(item.0.x, item.0.y + this.shelfTop() - this.low, item.0.w, item.0.h)
+            if item.2.length > 0 && box.contains(mouseX(), mouseY()) { this.taken = item.2; this.takenX = mouseX(); this.heldY = mouseY() }
+        }
+    }
+
+    override fn draw() {
+        let c = this.look.colors
+        look.fill(this.x, this.y, this.width, this.height, c.side)
+        this.look.note("Elements", this.x + 14, this.y + 2, 28, c.muted)
+        for b in this.books { this.drawTreeOf(b) }
+        let middle = this.middle()
+        let near = this.dividing || this.hovered && abs(mouseY() - middle) <= 3
+        look.fill(this.x, middle, this.width, match near { true => 2.0, false => 1.0 }, match near { true => c.accent, false => c.line })
+        this.look.note("Add", this.x + 14, middle + 3, 28, c.muted)
+        gfx.roundedRect(this.x + 8, middle + 32, this.width - 16, 24, 5, gfx.Color(c.page))
+        gfx.outline(this.x + 8, middle + 32, this.width - 16, 24, 1, gfx.Color(match this.field.focused { true => c.accent, false => c.line }), 5)
+        look.icon("search", this.x + 14, middle + 38, 12, c.faint)
+        if this.field.value == "" { this.look.write("Search", this.x + 36, middle + 32, 24, c.faint) }
+        gfx.push()
+        gfx.clip(this.x, this.shelfTop(), this.width, max(0, this.y + this.height - this.shelfTop()))
+        var any = false
+        for item in this.shelf() {
+            let box = Box(item.0.x, floor(item.0.y + this.shelfTop() - this.low), item.0.w, item.0.h)
+            any = true
+            if item.2.length == 0 { this.look.note(item.1, box.x + 2, box.y, box.h, c.faint); continue }
+            let kind = item.2[0]
+            let over = this.over(box) && mouseY() >= this.shelfTop()
+            gfx.roundedRect(box.x, box.y, box.w, box.h, 5, gfx.Color(match over { true => c.press, false => c.hover }))
+            look.icon(canvas.iconOf(tagOf(kind.source)), box.x + 8, box.y + 7, 13, match over { true => c.accent, false => c.muted })
+            this.look.write(this.look.cut(kind.name, box.w - 32), box.x + 28, box.y, box.h, c.text)
+        }
+        if !any { this.look.write("Nothing found", this.x + 14, this.shelfTop() + 4, 24, c.faint) }
+        gfx.pop()
+    }
+    private fn drawTreeOf(b: book.Book) {
+        let c = this.look.colors
+        let row = this.look.row()
+        gfx.push()
+        gfx.clip(this.x, this.top(), this.width, this.room())
+        for i in 0..this.lines.length {
+            let y = floor(this.top() + i * row - this.scroll)
+            if y + row < this.top() || y > this.middle() { continue }
+            let line = this.lines[i]
+            let chosen = collections.contains(b.chosen, line.key)
+            if chosen { look.fill(this.x, y, this.width, row, c.chosen); look.fill(this.x, y, 2, row, c.accent) }
+            else if b.over == line.key { look.fill(this.x, y, this.width, row, c.hover) }
+            for level in 0..line.depth { look.fill(this.x + 14 + level * 14, y, 1, row, c.line) }
+            let x = this.x + 8 + line.depth * 14
+            if line.above { look.icon(match collections.contains(this.closed, line.key) { true => "right", false => "down" }, x, y + 6, 12, c.faint) }
+            look.icon(canvas.iconOf(line.e.tag), x + 16, y + 6, 13, match chosen { true => c.accent, false => c.muted })
+            let label = labelOf(b, line.e)
+            var at = x + 35
+            this.look.write(line.e.tag, at, y, row, match chosen { true => c.text, false => c.text })
+            at += this.look.width(line.e.tag) + 7
+            this.look.note(this.look.cutNote(label, max(0, this.x + this.width - at - 10)), at, y, row, c.faint)
+        }
+        for place in this.into {
+            let y = floor(this.top() + place.2 - this.scroll)
+            let inside = place.3 > 0 && place.1 > 0 && this.at(y + 2) < this.lines.length && this.lines[int(clamp(this.at(y + 2), 0, this.lines.length - 1))].key == place.0
+            if inside { gfx.outline(this.x + 4, y, this.width - 8, row, 1.5, gfx.Color(c.accent), 4) }
+            else { look.fill(this.x + 10 + place.3 * 14, y - 1, this.width - 20 - place.3 * 14, 2, c.accent) }
+        }
+        gfx.pop()
+        if this.lines.length == 0 { this.look.write("The page is empty", this.x + 14, this.top(), 24, c.faint) }
+    }
+}
+private fn labelOf(b: book.Book, e: panels.Element) -> String {
+    if e.tag == "template" { return e.get("name") }
+    var text = ""
+    if e.get("id") != "" { text = "#" + e.get("id") }
+    if e.get("class") != "" { text += match text { "" => "", _ => " " } + "." + strings.replace(strings.trim(e.get("class")), " ", " .") }
+    if e.children.length == 0 {
+        let words = strings.trim(strings.replace(b.whole.words(e), "\n", " "))
+        if words != "" { text += match text { "" => "", _ => "  " } + words }
+    }
+    return text
+}
+private fn tagOf(source: String) -> String {
+    let inner = substring(source, 1, source.length - 1)
+    var end = inner.length
+    for stop in [" ", ">", "/"] { match strings.indexOf(inner, stop) { Some(at) => { end = int(min(end, at)) }, None => {} } }
+    return substring(inner, 0, end)
+}
+fn templatesOf(b: book.Book) -> [panels.Element] {
+    let result: [panels.Element] = []
+    for e in b.whole.roots { if e.tag == "template" { result.push(e) } }
+    for item in b.pieces { for e in item.templates { result.push(e) } }
+    return result
+}
+// An element that uses a template, with a value for everything that it needs.
+fn useOf(e: panels.Element) -> String {
+    var text = "<" + e.get("name")
+    for i in 0..e.names.length {
+        if e.names[i] == "name" || strings.contains(e.values[i], "=") { continue }
+        text += " ${e.names[i]}=\"" + match strings.trim(e.values[i]) { "Int" => "1", "Float" => "1", "Bool" => "true", _ => strings.replace(e.names[i], "-", " ") } + "\""
+    }
+    return text + "/>"
+}
