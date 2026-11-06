@@ -99,6 +99,12 @@ class Board {
     fn nodeOf(key: String) -> [panels.Node] { for item in this.nodes { if item.0 == key { return [item.1] } } return [] }
 }
 fn around(control: ui.Control) -> Box { return Box(control.x, control.y, control.width, control.height) }
+// An empty box can have no size at all, but the pointer has to find it.
+fn seen(node: panels.Node) -> Box {
+    let box = around(node.control)
+    if node.element.length == 0 || !holds(node.element[0].tag) || node.element[0].children.length > 0 { return box }
+    return Box(box.x, box.y, max(16, box.w), max(16, box.h))
+}
 fn visible(node: panels.Node) -> Bool {
     if !node.control.visible { return false }
     for outer in node.above { for item in node.page.nodeOf(outer) { return visible(item) } }
@@ -122,6 +128,8 @@ class Book {
     var files: Files
     var styles: [Part] = []
     var pieces: [Part] = []
+    // Whether a program shows this page.
+    var used: Bool = false
     // Every sheet of the project, for other skins.
     var sheets: [String] = []
     var draft: panels.Draft
@@ -148,6 +156,8 @@ class Book {
     // The rule that changes go to, or empty for the attributes.
     var target: String = ""
     var kept: Bool = true
+    // Something new came in.
+    var added: Bool = false
     // Looks for a file of the project, open or not.
     var fetch: fn(String) -> [parts.Sheet] = fn(file: String) -> [parts.Sheet] { return [] }
     private var memory: panels.MemoryFile
@@ -305,7 +315,7 @@ class Book {
                 if node.forced != forced { node.forced = forced; this.fresh = int(max(this.fresh, 2)) }
             }
         }
-        if this.draft.problem != "" { this.problem = this.draft.problem }
+        if this.draft.problem != "" { this.problem = this.draft.problem } else if this.draft.roots.length == 0 { this.problem = "" }
     }
     fn keyOf(node: panels.Node) -> String {
         if node.element.length == 0 { return "" }
@@ -373,12 +383,13 @@ class Book {
         if this.draft.problem != "" { return false }
         return this.change(this.sheet, edits)
     }
+    private fn wants(tag: String, name: String) -> Bool { for made in this.templateOf(tag) { return made.has(name) } return false }
     // Sets an attribute of all chosen elements. An empty text takes it out.
     fn give(name: String, value: String) -> Bool {
         if this.draft.problem != "" { return false }
         let edits: [panels.Edit] = []
         for e in this.elements() {
-            if value != "" && !strings.contains(value, "{") && panels.problemOf(e.tag, name, value) != "" { return false }
+            if value != "" && !strings.contains(value, "{") && !this.wants(e.tag, name) && !isCode(name) && panels.problemOf(e.tag, name, value) != "" { return false }
             if value == "" { for edit in this.draft.unset(e, name) { edits.push(edit) } }
             else if this.draft.raw(e, name).length == 0 || this.draft.raw(e, name)[0] != value { edits.push(this.draft.set(e, name, value)) }
         }
@@ -396,6 +407,12 @@ class Book {
         }
         _ = this.change(this.sheet, panels.difference(this.draft.text, text))
     }
+    // The template that elements of this name stand for.
+    fn templateOf(tag: String) -> [panels.Element] {
+        for e in this.whole.roots { if e.tag == "template" && e.get("name") == tag { return [e] } }
+        for item in this.pieces { for e in item.templates { if e.get("name") == tag { return [e] } } }
+        return []
+    }
     fn styleOf(file: String) -> [Part] {
         for item in this.styles { if file == item.name + ":" || file == "" { return [item] } }
         return []
@@ -408,8 +425,18 @@ class Book {
         if sheet.document.redo() { this.sync(); this.later = later }
     }
     // Puts elements into another one and chooses them.
+    // Whether more elements fit into a box, when some of its own leave it.
+    fn room(key: String, count: Int = 1, without: [String] = []) -> Bool {
+        for e in this.at(key) {
+            if !holds(e.tag) { return false }
+            var here = e.children.length
+            for own in without { if this.above(own) == key { here -= 1 } }
+            return most(e.tag) == 0 || here + count <= most(e.tag)
+        }
+        return false
+    }
     fn insert(into: String, index: Int, sources: [String], without: [String] = []) {
-        if this.draft.problem != "" || sources.length == 0 { return }
+        if this.draft.problem != "" || sources.length == 0 || !this.room(into, sources.length, without) { return }
         for parent in this.at(into) {
             let at = this.draft.insert(parent, index, strings.join(sources, "\n"))
             let gone: [Int] = []
@@ -423,6 +450,7 @@ class Book {
             let keys: [String] = []
             for i in 0..sources.length { keys.push("${above}/${start + i}") }
             this.choose(keys)
+            this.added = true
         }
     }
     // Puts elements behind the chosen one, or into it if it is a box.
@@ -439,12 +467,21 @@ class Book {
                 index = e.children.length
                 if beside && this.above(key) != "" || !holds(e.tag) { into = this.above(key); index = this.indexOf(key) + 1 }
             }
+            while !this.room(into, sources.length) && this.above(into) != "" { index = this.indexOf(into) + 1; into = this.above(into) }
         } else { for e in this.at(into) { index = e.children.length } }
-        for e in this.at(into) { if !holds(e.tag) { return } }
         this.insert(into, index, sources)
     }
     // The element that a new page starts with.
-    private fn start(sources: [String]) { _ = this.change(this.sheet, [panels.Edit(0, 0, strings.join(sources, "\n") + "\n")]); this.choose(["0"]) }
+    private fn start(sources: [String]) {
+        var text = strings.join(sources, "\n")
+        // The first box is as large as the screen.
+        for name in ["width", "height", "items-x"] {
+            let draft = panels.Draft(text)
+            for e in draft.roots { if holds(e.tag) && (name != "items-x" || e.tag == "column" && !e.has(name)) { text = panels.edited(text, [draft.set(e, name, match name { "items-x" => "stretch", _ => "100%" })]) } break }
+        }
+        _ = this.change(this.sheet, [panels.Edit(0, 0, text + "\n")])
+        this.choose(["0"])
+    }
     // The place of the page, or of the template that is shown.
     fn first() -> String {
         for i in 0..this.whole.roots.length {
@@ -565,8 +602,24 @@ private fn cleared(text: String, places: [Int], mark: Int) -> (String, Int) {
     }
     return (result, at)
 }
+// Whether an attribute holds code without braces.
+fn isCode(name: String) -> Bool { return name == "if" || name == "each" || name == "bind" || name == "data" || strings.startsWith(name, "on-") || strings.startsWith(name, "class:") }
 // Whether elements can go into it.
 fn holds(tag: String) -> Bool { return panels.isBox(tag) || strings.contains(" template tab-view accordion split desk section field ", " ${tag} ") }
+// How many elements fit into it, or 0 for any number.
+private fn most(tag: String) -> Int { return match tag { "list" => 1, "field" => 1, "split" => 2, _ => 0 } }
+// The classes of an element. A piece of code counts as one.
+fn classesOf(text: String) -> [String] {
+    let result: [String] = []
+    var word = ""
+    var deep = 0
+    for letter in strings.chars(text + " ") {
+        if letter == "{" { deep += 1 }
+        if letter == "}" { deep -= 1 }
+        if letter == " " && deep <= 0 { if word != "" { result.push(word) } word = "" } else { word += letter }
+    }
+    return result
+}
 fn placeIn(text: String, at: Int) -> code.Place {
     let before = substring(text, 0, at)
     let line = strings.split(before, "\n").length - 1

@@ -28,11 +28,13 @@ class Pages extends fields.Panel {
     var shown: events.Signal<(String, Int)> = events.Signal<(String, Int)>()
     var skins: events.Signal<Bool> = events.Signal<Bool>()
     var added: events.Signal<Bool> = events.Signal<Bool>()
+    var wired: events.Signal<Bool> = events.Signal<Bool>()
     var screens: events.Signal<Bool> = events.Signal<Bool>()
     var searched: events.Signal<(String, [parts.Hit])> = events.Signal<(String, [parts.Hit])>()
     private var facts: [panels.Fact] = []
     private var more: [String] = []
     private var wanted: String = ""
+    private var kind: String = ""
 
     constructor(style: look.Look) { super(style); this.head = 36 }
     // Edits the words of the element, or its first value.
@@ -47,6 +49,9 @@ class Pages extends fields.Panel {
             let elements = b.elements()
             this.facts = []
             for node in b.main() { this.facts = node.facts() }
+            var kind = "page"
+            for e in elements { kind = e.tag; break }
+            if kind != this.kind { this.kind = kind; this.scroll = 0 }
             if elements.length == 0 { this.page(b); return }
             this.content(b, elements[0])
             if elements[0].tag == "template" { return }
@@ -61,10 +66,23 @@ class Pages extends fields.Panel {
     // Values
     private fn rule(b: book.Book) -> [panels.Rule] {
         if b.target == "" { return [] }
-        for fact in this.facts { for rule in fact.rule { if keyOf(rule) == b.target { return [rule] } } }
+        for rule in this.fitting(b) { if keyOf(rule) == b.target { return [rule] } }
         return []
     }
     private fn winner(name: String) -> String { for fact in this.facts { if fact.name == name && fact.wins { return fact.text } } return "" }
+    // The rules for the element, the strongest first. New ones have nothing to say yet.
+    private fn fitting(b: book.Book) -> [panels.Rule] {
+        let result: [panels.Rule] = []
+        let seen: [String] = []
+        for e in b.elements() {
+            let own = [e.tag, "#" + e.get("id")]
+            for name in book.classesOf(e.get("class")) { own.push("." + name) }
+            for board in b.boards { for rule in board.page.rules().empty { if collections.contains(own, rule.name) { result.push(rule) } } break }
+        }
+        var i = this.facts.length
+        while i > 0 { i -= 1; for rule in this.facts[i].rule { if !collections.contains(seen, keyOf(rule)) { seen.push(keyOf(rule)); result.push(rule) } } }
+        return result
+    }
     private fn put(b: book.Book, name: String, text: String) -> Bool {
         for rule in this.rule(b) { return this.putRule(b, rule, name, text) }
         return b.give(name, strings.trim(text))
@@ -125,7 +143,7 @@ class Pages extends fields.Panel {
         if !this.title("Content") { return }
         if e.tag == "template" { this.say("A template, used as <${e.get("name")}>"); return }
         if b.chosen.length == 1 {
-            if panels.takes(e.tag, "") == "text" && e.children.length == 0 {
+            if b.templateOf(e.tag).length == 0 && panels.takes(e.tag, "") == "text" && e.children.length == 0 {
                 let words = fields.Cell(fields.TEXT, b.whole.words(e))
                 words.set = fn(text: String) -> Bool { for now in b.elements() { return b.edit([b.draft.write(now, text)]) } return false }
                 this.line("Text", [words])
@@ -133,15 +151,25 @@ class Pages extends fields.Panel {
             let id = this.own(b, fields.TEXT, "id")
             id.set = fn(text: String) -> Bool {
                 let clean = strings.trim(text)
-                for letter in strings.chars(clean) { if !strings.contains("abcdefghijklmnopqrstuvwxyz0123456789-_", strings.lower(letter)) { return false } }
-                if clean != "" && strings.contains("0123456789-_", substring(clean, 0, 1)) { return false }
+                if clean != "" && !isName(clean) { return false }
                 for other in b.whole.all() { if clean != "" && other.get("id") == clean && other.from != e.from { this.told.emit("Another element has the name ${clean}"); return true } }
                 return b.give("id", clean)
             }
             id.ghost = "Name for the program"
             this.line("ID", [id])
         }
-        for name in panels.attributesOf(e.tag) {
+        for made in b.templateOf(e.tag) {
+            for i in 0..made.names.length {
+                let name = made.names[i]
+                if name == "name" { continue }
+                let sides = strings.split(made.values[i], "=")
+                let cell = this.own(b, match strings.trim(sides[0]) { "Bool" => fields.CHECK, "Int" => fields.NUMBER, "Float" => fields.NUMBER, _ => fields.TEXT }, name)
+                if strings.contains(cell.value, "{") { cell.kind = fields.TEXT; cell.mono = true }
+                if sides.length > 1 { cell.ghost = strings.trim(sides[1]) }
+                this.line(capital(name), [cell])
+            }
+        }
+        for name in match b.templateOf(e.tag).length { 0 => panels.attributesOf(e.tag), _ => noNames() } {
             if within(HIDDEN + LAYOUT + LOOKS, name) || name == "" { continue }
             let type = panels.typeOf(e.tag, name)
             let kind = match type { "true or false" => fields.CHECK, "a number" => fields.NUMBER, _ => match e.tag == "color" && name == "value" { true => fields.COLOR, false => fields.TEXT } }
@@ -153,32 +181,55 @@ class Pages extends fields.Panel {
             let row = this.line(capital(name), [cell])
             if name == "src" { row.icon = "picture"; row.press = fn() { this.linked.emit("src") } }
         }
-        let classes = strings.split(strings.trim(this.own(b, fields.TEXT, "class").value), " ")
+        if b.chosen.length == 1 && within(" tabs dropdown radio stepper ", e.tag) { this.items(b, e) }
+        let classes = book.classesOf(this.own(b, fields.TEXT, "class").value)
         let row = this.row(fields.CHIPS, "Classes")
-        for name in classes { if name != "" { row.chips.push(fields.Option(name, ".${name}")) } }
+        for name in classes { row.chips.push(fields.Option(name, match strings.startsWith(name, "{") { true => name, false => "." + name })) }
         row.chips.push(fields.Option("+", "Class", "plus"))
         row.pick = fn(name: String) {
             if name == "+" { this.addClass(b, classes); return }
             _ = b.give("class", strings.join(collections.filter(classes, fn(old: String) -> Bool { return old != name }), " "))
         }
     }
+    private fn items(b: book.Book, e: panels.Element) {
+        let key = b.chosen[0]
+        for i in 0..e.children.length {
+            let item = e.children[i]
+            if item.tag != "item" { continue }
+            let words = fields.Cell(fields.TEXT, b.whole.words(item))
+            words.set = fn(text: String) -> Bool { for now in b.at("${key}/${i}") { return b.edit([b.draft.write(now, text)]) } return false }
+            let row = this.line("Item ${i + 1}", [words])
+            row.icon = "close"
+            row.press = fn() { b.choose(["${key}/${i}"]); b.remove(); b.choose([key]) }
+        }
+        this.link("Add an item", fn() { b.insert(key, e.children.length, ["<item>Item ${e.children.length + 1}</item>"]); b.choose([key]) }).note = "plus"
+    }
     private fn addClass(b: book.Book, classes: [String]) {
+        this.pickClass(b, classes, fn(name: String) { _ = b.give("class", strings.trim(strings.join(classes, " ") + " " + name)) }, true)
+    }
+    // Chooses a class of the style sheets, or makes a new one.
+    private fn pickClass(b: book.Book, without: [String], give: fn(String), coded: Bool = false) {
         let hits: [parts.Hit] = []
-        let give = fn(name: String) { let clean = strings.trim(strings.replace(name, ".", "")); if clean != "" && !collections.contains(classes, clean) { _ = b.give("class", strings.trim(strings.join(classes, " ") + " " + clean)) } }
         let known: [String] = []
-        for board in b.boards { for name in board.page.rules().classes() { if !collections.contains(known, name) && !collections.contains(classes, name) { known.push(name) } } break }
+        for board in b.boards { for name in board.page.rules().classes() { if !collections.contains(known, name) { known.push(name) } } break }
         collections.sort(known, fn(a: String, c: String) -> Bool { return strings.compare(a, c) < 0 })
         hits.push(parts.Hit("New class…", "", "", fn() { this.named.emit(("Name of the class", fn(name: String) {
             let clean = strings.trim(strings.replace(name, ".", ""))
+            if clean == "" || collections.contains(without, clean) { return }
+            if !isName(clean) { this.told.emit("A class has a name of letters, digits, - and _"); return }
             give(clean)
             // The generator wants a rule for every class.
-            if b.styles.length > 0 && clean != "" && !collections.contains(known, clean) {
+            if b.styles.length > 0 && !collections.contains(known, clean) {
                 let sheet = b.styles[0].sheet
-                _ = b.change(sheet, [panels.addRule(sheet.document.text(), "." + clean, "opacity", "1")])
+                _ = b.change(sheet, [panels.addRule(sheet.document.text(), "." + clean)])
             }
         })) }))
-        for name in known { hits.push(parts.Hit(".${name}", "", "", fn() { give(name) })) }
-        this.asked.emit(hits)
+        if coded { hits.push(parts.Hit("Class from the program…", "", "", fn() { this.named.emit(("Code that gives the class", fn(code: String) {
+            let clean = strings.trim(strings.replace(strings.replace(code, "{", ""), "}", ""))
+            if clean != "" { give("{${clean}}") }
+        })) })) }
+        for name in known { if !collections.contains(without, name) { hits.push(parts.Hit(".${name}", "", "", fn() { give(name) })) } }
+        this.searched.emit(("Add a class", hits))
     }
 
     // Where changes of the layout and the look go
@@ -186,13 +237,12 @@ class Pages extends fields.Panel {
         let cell = fields.Cell(fields.CHOICE, b.target)
         cell.options.push(fields.Option("", "Only this element"))
         let known: [String] = []
-        for fact in this.facts {
-            for rule in fact.rule {
-                let key = keyOf(rule)
-                if collections.contains(known, key) || b.styleOf(rule.file).length == 0 { continue }
-                known.push(key)
-                cell.options.push(fields.Option(key, "All ${rule.name}"))
-            }
+        let fitting = this.fitting(b)
+        for i in 0..fitting.length {
+            let rule = fitting[fitting.length - 1 - i]
+            if b.styleOf(rule.file).length == 0 { continue }
+            known.push(keyOf(rule))
+            cell.options.push(fields.Option(keyOf(rule), "All ${rule.name}"))
         }
         if b.target != "" && !collections.contains(known, b.target) { b.target = "" }
         cell.value = b.target
@@ -251,6 +301,7 @@ class Pages extends fields.Panel {
     // Nine places of the box around, and how far away the element is from there.
     private fn anchorRow(b: book.Book) {
         let now = this.cell(b, fields.TEXT, "anchor")
+        let hung = now.value != "" || now.ghost != ""
         let parts = strings.split(strings.trim(match now.value { "" => match now.ghost { "" => "0 0", _ => now.ghost }, _ => now.value }), " ")
         let at = fn(index: Int) -> String { return match index < parts.length { true => parts[index], false => "0" } }
         let row = this.row(fields.OWN, "Anchor")
@@ -263,13 +314,13 @@ class Pages extends fields.Panel {
             for k in 0..3 {
                 for i in 0..3 {
                     let box = boxOf(area, i, k)
-                    let on = at(0) == places[i] && at(1) == places[k]
+                    let on = hung && at(0) == places[i] && at(1) == places[k]
                     gfx.roundedRect(box.x, box.y, box.w, box.h, 4, gfx.Color(match on { true => c.accent, false => match this.over(box) { true => c.press, false => c.page } }))
                     gfx.disk(box.x + box.w / 2, box.y + box.h / 2, 2, gfx.Color(match on { true => c.frame, false => c.faint }))
                 }
             }
         }
-        row.click = fn(area: Box) { for k in 0..3 { for i in 0..3 { if boxOf(area, i, k).contains(mouseX(), mouseY()) { _ = this.put(b, "anchor", "${places[i]} ${places[k]}") } } } }
+        row.click = fn(area: Box) { for k in 0..3 { for i in 0..3 { if boxOf(area, i, k).contains(mouseX(), mouseY()) { let place = "${places[i]} ${places[k]}"; _ = this.put(b, "anchor", match now.value == place { true => "", false => place }) } } } }
         let x = fields.Cell(fields.NUMBER, at(2))
         let y = fields.Cell(fields.NUMBER, at(3))
         x.mark = "X"
@@ -318,47 +369,41 @@ class Pages extends fields.Panel {
     private fn rules(b: book.Book) {
         if b.chosen.length != 1 { return }
         if !this.title("Rules") { return }
-        let seen: [String] = []
-        var i = this.facts.length
-        while i > 0 {
-            i -= 1
-            for rule in this.facts[i].rule {
-                let key = keyOf(rule)
-                if collections.contains(seen, key) { continue }
-                seen.push(key)
-                for item in b.styleOf(rule.file) {
-                    let head = this.link(rule.name, fn() { this.shown.emit((item.sheet.path, rule.line - 1)) })
-                    head.note = "braces"
-                    head.icon = "plus"
-                    head.press = fn() { this.addProperty(b, rule) }
-                    this.say("${item.name}:${rule.line}").indent = 21
-                    for entry in rule.entries {
-                        var wins = false
-                        for fact in this.facts { for own in fact.entry { if own == entry { wins = fact.wins } } }
-                        let cell = fields.Cell(fields.TEXT, entry.value)
-                        cell.mono = true
-                        for board in b.boards { let text = board.page.rules().textOf(entry); if fields.isColor(text) { cell.kind = fields.COLOR; cell.tint = text } break }
-                        cell.set = fn(text: String) -> Bool { return this.putRule(b, rule, entry.name, text) }
-                        let row = this.line(entry.name, [cell])
-                        row.struck = !wins
-                        row.icon = "close"
-                        row.press = fn() { _ = this.putRule(b, rule, entry.name, "") }
-                    }
-                }
-            }
-        }
-        if seen.length == 0 { this.say("No rule fits this element") }
+        let known = this.fitting(b)
+        for rule in known { this.showRule(b, rule) }
+        if known.length == 0 { this.say("No rule fits this element") }
         for e in b.elements() {
             let name = match strings.trim(e.get("class")) { "" => match e.get("id") { "" => e.tag, _ => "#" + e.get("id") }, _ => "." + strings.split(strings.trim(e.get("class")), " ")[0] }
             if b.styles.length > 0 && !strings.contains(name, "{") {
                 this.link("New rule for ${name}", fn() {
                     let sheet = b.styles[b.styles.length - 1].sheet
-                    _ = b.change(sheet, [panels.addRule(sheet.document.text(), name, "opacity", "1")])
+                    _ = b.change(sheet, [panels.addRule(sheet.document.text(), name)])
                 }).note = "plus"
             }
         }
     }
 
+    private fn showRule(b: book.Book, rule: panels.Rule) {
+        for item in b.styleOf(rule.file) {
+            let head = this.link(rule.name, fn() { this.shown.emit((item.sheet.path, rule.line - 1)) })
+            head.note = "braces"
+            head.icon = "plus"
+            head.press = fn() { this.addProperty(b, rule) }
+            this.say("${item.name}:${rule.line}").indent = 21
+            for entry in rule.entries {
+                var wins = false
+                for fact in this.facts { for own in fact.entry { if own == entry { wins = fact.wins } } }
+                let cell = fields.Cell(fields.TEXT, entry.value)
+                cell.mono = true
+                for board in b.boards { let text = board.page.rules().textOf(entry); if fields.isColor(text) { cell.kind = fields.COLOR; cell.tint = text } break }
+                cell.set = fn(text: String) -> Bool { return this.putRule(b, rule, entry.name, text) }
+                let row = this.line(entry.name, [cell])
+                row.struck = !wins
+                row.icon = "close"
+                row.press = fn() { _ = this.putRule(b, rule, entry.name, "") }
+            }
+        }
+    }
     private fn addProperty(b: book.Book, rule: panels.Rule) {
         let hits: [parts.Hit] = []
         for name in strings.split(strings.trim(LOOKS + strings.trim(LAYOUT)), " ") {
@@ -372,7 +417,7 @@ class Pages extends fields.Panel {
 
     // Conditions, lists and what happens on a click
     private fn program(b: book.Book, e: panels.Element) {
-        if b.chosen.length != 1 || !this.title("Program") { return }
+        if b.chosen.length != 1 || b.templateOf(e.tag).length > 0 || !this.title("Program") { return }
         let names = ["if", "each", "bind", "on-click", "on-hold", "on-change", "on-submit"]
         for own in e.names { if strings.startsWith(own, "class:") { names.push(own) } }
         for span in e.spans { if strings.startsWith(span.name, "class:") && !collections.contains(names, span.name) { names.push(span.name) } }
@@ -382,10 +427,14 @@ class Pages extends fields.Panel {
             let cell = this.own(b, fields.TEXT, name)
             cell.mono = true
             cell.ghost = match name { "if" => "game.gold > 0", "each" => "item in game.items", "bind" => "game.volume", "data" => "game", _ => match strings.startsWith(name, "on-") { true => "game.start()", false => "" } }
-            let row = this.line(match name { "if" => "Show if", "each" => "For each", "bind" => "Bound to", "data" => "Data", _ => capital(name) }, [cell])
+            let row = this.line(match name { "if" => "Show if", "each" => "For each", "bind" => "Bound to", "data" => "Data", _ => conditionOf(name) }, [cell])
             if strings.startsWith(name, "on-") { row.icon = "link"; row.press = fn() { this.linked.emit(name) } }
         }
-        this.link("Class with a condition", fn() { this.named.emit(("Name of the class", fn(name: String) { if strings.trim(name) != "" { _ = b.give("class:" + strings.trim(name), "false") } })) }).note = "plus"
+        this.link("Class with a condition", fn() {
+            let without: [String] = []
+            for name in names { if strings.startsWith(name, "class:") { without.push(substring(name, 6, name.length - 6)) } }
+            this.pickClass(b, without, fn(name: String) { if b.give("class:" + name, "false") { this.wanted = conditionOf("class:" + name) } })
+        }).note = "plus"
     }
 
     // Without a chosen element: the page and its sample data
@@ -419,6 +468,10 @@ class Pages extends fields.Panel {
             }
             if b.styles.length == 0 { this.say("No style sheet belongs to this page yet") }
             for item in b.pieces { let row = this.link(item.name, fn() { this.shown.emit((item.sheet.path, 0)) }); row.note = "part" }
+        }
+        if !b.used && this.title("Program") {
+            this.say("No program shows this page yet")
+            this.link("Use it in the program", fn() { this.wired.emit(true) }).note = "code"
         }
         if b.files.missing.length > 0 && this.title("Missing files") { for name in b.files.missing { this.say(match name { "" => "An image without a file", _ => name }).tone = this.look.colors.warning } }
         if !this.title("Sample data") { return }
@@ -478,6 +531,12 @@ fn hexOf(color: Int) -> String {
     for i in 0..6 { text = substring("0123456789abcdef", rest % 16, 1) + text; rest = rest / 16 }
     return text
 }
+private fn conditionOf(name: String) -> String { return match strings.startsWith(name, "class:") { true => ".${substring(name, 6, name.length - 6)} if", false => capital(name) } }
+private fn isName(name: String) -> Bool {
+    for letter in strings.chars(name) { if !strings.contains("abcdefghijklmnopqrstuvwxyz0123456789-_", strings.lower(letter)) { return false } }
+    return name != "" && !strings.contains("0123456789-_", substring(name, 0, 1))
+}
+private fn noNames() -> [String] { return [] }
 // A value to start with.
 private fn usual(name: String) -> String {
     return match name {

@@ -82,6 +82,8 @@ private class Target {
 
 class Canvas extends parts.Part {
     var books: [book.Book] = []
+    // The tree has the focus and takes the arrows itself.
+    var lent: Bool = false
     var told: events.Signal<String> = events.Signal<String>()
     var menued: events.Signal<(Vec2, [parts.Hit])> = events.Signal<(Vec2, [parts.Hit])>()
     var asked: events.Signal<Bool> = events.Signal<Bool>()
@@ -130,7 +132,8 @@ class Canvas extends parts.Part {
     private fn inside() -> Bool { return this.hovered && this.area().contains(mouseX(), mouseY()) }
     private fn onScreen(b: book.Book, board: book.Board, box: Box) -> Box {
         let area = this.area()
-        return Box(area.x + (board.x + box.x - b.x) * b.zoom, area.y + (board.y + box.y - b.y) * b.zoom, box.w * b.zoom, box.h * b.zoom)
+        // Pages begin at whole pixels, so that they are as sharp as in the game.
+        return Box(floor(area.x + (board.x - b.x) * b.zoom + 0.5) + box.x * b.zoom, floor(area.y + (board.y - b.y) * b.zoom + 0.5) + box.y * b.zoom, box.w * b.zoom, box.h * b.zoom)
     }
     private fn pointIn(b: book.Book, board: book.Board) -> Vec2 {
         let area = this.area()
@@ -235,7 +238,7 @@ class Canvas extends parts.Part {
         while i > 0 {
             i -= 1
             let item = board.nodes[i]
-            if !book.around(item.1.control).contains(point.x, point.y) || !book.visible(item.1) || !this.shows(item.1, point) { continue }
+            if !book.seen(item.1).contains(point.x, point.y) || !book.visible(item.1) || !this.shows(item.1, point) { continue }
             for e in b.at(item.0) { if only(item.0, e) { return item.0 } }
         }
         return ""
@@ -287,7 +290,7 @@ class Canvas extends parts.Part {
             if this.bringing.length == 0 { moved = b.outermost() }
             let edge = 5 / b.zoom
             let into = this.nodeUnder(b, board, fn(key: String, e: panels.Element) -> Bool {
-                if !book.holds(e.tag) || e.tag == "template" { return false }
+                if e.tag == "template" || !b.room(key, moved.length + this.bringing.length, moved) { return false }
                 for own in moved { if key == own || strings.startsWith(key, own + "/") { return false } }
                 // The edge of a box belongs to the one around it.
                 if b.above(key) != "" { for box in board.boxOf(key) { if box.w > edge * 4 && box.h > edge * 4 && (point.x < box.x + edge || point.y < box.y + edge || point.x > box.x + box.w - edge || point.y > box.y + box.h - edge) { return false } } }
@@ -509,7 +512,7 @@ class Canvas extends parts.Part {
                     if keys.length > 0 { break }
                     for item in board.nodes {
                         if !book.visible(item.1) { continue }
-                        let own = this.onScreen(b, board, book.around(item.1.control))
+                        let own = this.onScreen(b, board, book.seen(item.1))
                         if own.x >= box.x && own.y >= box.y && own.x + own.w <= box.x + box.w && own.y + own.h <= box.y + box.h && !collections.contains(keys, item.0) { keys.push(item.0) }
                     }
                 }
@@ -567,7 +570,7 @@ class Canvas extends parts.Part {
         }
         if input.modifier("alt") { return }
         if pressed("escape") { if this.doing != "" { this.doing = ""; this.target = []; this.lines = [] } else { this.outward(b) } }
-        if pressed("delete") || pressed("backspace") { b.remove() }
+        if !this.lent && (pressed("delete") || pressed("backspace")) { b.remove() }
         if pressed("enter") && b.chosen.length > 0 { this.worded.emit(true) }
         if pressed("g") { b.guides = !b.guides }
         if pressed("1") || pressed("home") { this.frameAll(b) }
@@ -580,6 +583,7 @@ class Canvas extends parts.Part {
             for e in b.at(above) { b.choose(["${above}/${(b.indexOf(b.chosen[0]) + match shift { true => e.children.length - 1, false => 1 }) % e.children.length}"]) }
         }
         if pressed("tab") && b.chosen.length == 0 && b.whole.roots.length > 0 { b.choose([b.first()]) }
+        if this.lent { return }
         let far = match shift { true => 10.0, false => 1.0 }
         if ui.typed("left") { this.nudge(b, -far, 0) }
         if ui.typed("right") { this.nudge(b, far, 0) }
@@ -632,7 +636,7 @@ class Canvas extends parts.Part {
                 this.drag(b)
                 if !down("mouse1") { this.release(b) }
             }
-            if this.focused { this.keys(b) }
+            if this.focused || this.lent { this.keys(b) }
         }
     }
 
@@ -760,6 +764,14 @@ class Canvas extends parts.Part {
         let c = this.look.colors
         if b.boards.length == 0 { return }
         let quiet = this.doing == "move" || this.bringing.length > 0
+        if b.guides || quiet {
+            for board in b.boards {
+                for item in board.nodes {
+                    if item.1.element.length == 0 || !book.holds(item.1.element[0].tag) || item.1.control.children.length > 0 || !book.visible(item.1) { continue }
+                    this.dashes(this.onScreen(b, board, book.around(item.1.control)))
+                }
+            }
+        }
         if b.guides && b.chosen.length == 1 && !quiet && this.doing != "place" { for board in b.boards { this.spacing(b, board) } }
         if b.over != "" && this.doing == "" && !collections.contains(b.chosen, b.over) {
             for board in b.boards { for box in board.boxOf(b.over) { this.line(this.onScreen(b, board, box), 1, gfx.Color(c.accent, 0.9)) } }
@@ -801,6 +813,14 @@ class Canvas extends parts.Part {
             if text == "" { text = match b.chosen.length { 1 => match b.elements().length { 1 => nameOf(b.elements()[0]), _ => "" }, _ => "${b.outermost().length} elements" } }
             this.tag(text, mouseX() + 14, mouseY() + 12, c.accent)
         }
+    }
+    // A box with nothing in it would not show.
+    private fn dashes(box: Box) {
+        let ink = gfx.Color(this.look.colors.faint, 0.55)
+        var x = 0.0
+        while x < box.w { let part = min(4, box.w - x); gfx.rectangle(box.x + x, box.y, part, 1, ink); gfx.rectangle(box.x + x, box.y + box.h - 1, part, 1, ink); x += 8 }
+        var y = 0.0
+        while y < box.h { let part = min(4, box.h - y); gfx.rectangle(box.x, box.y + y, 1, part, ink); gfx.rectangle(box.x + box.w - 1, box.y + y, 1, part, ink); y += 8 }
     }
     // How far the chosen element is away from the one under the pointer.
     private fn distances(b: book.Book) {

@@ -364,6 +364,21 @@ class Shell extends App {
         }
         this.focusPage()
     }
+    private fn newPage() {
+        var folder = this.project
+        for name in ["assets"] { if disk.isFolder(path.join(this.project, name)) { folder = path.join(this.project, name) } }
+        this.ask.askText("New page", "in ${disk.inside(folder, path.parent(this.project))}", "menu.ui", [parts.Choice("Create", fn(name: String) {
+            var file = path.join(folder, strings.trim(name))
+            if !strings.endsWith(file, ".ui") { file += ".ui" }
+            if disk.exists(file) { this.say("${path.name(file)} already exists", true); return }
+            _ = fs.createDirs(path.parent(file))
+            match fs.writeText(file, "") { Ok(_) => {}, Err(message) => { this.say(message, true); return } }
+            this.expand(path.parent(file))
+            this.refreshTree()
+            this.open(file)
+        }), parts.Choice("Cancel", fn(name: String) {})])
+        this.root.focus.focus(this.ask.field)
+    }
     private fn newLevel() {
         var folder = this.project
         for name in ["assets", "assets/levels"] { if disk.isFolder(path.join(this.project, name)) { folder = path.join(this.project, name) } }
@@ -976,6 +991,7 @@ class Shell extends App {
             parts.Hit("Close the file", "", "Ctrl W", fn() { this.close(this.current) }),
             parts.Hit("Open the closed file again", "", "Ctrl Shift T", fn() { this.reopen() }),
             parts.Hit("New file…", "", "Ctrl N", fn() { this.make(this.project, false) }),
+            parts.Hit("New page…", "", "", fn() { this.newPage() }),
             parts.Hit("New level…", "", "", fn() { this.newLevel() }),
             parts.Hit("Switch between level and text", "", "Ctrl E", fn() { this.switchView() }),
             parts.Hit("New project…", "", "", fn() { this.newProject() }),
@@ -1174,6 +1190,9 @@ class Shell extends App {
         this.studio.focus = fn(control: ui.Control) { this.root.focus.focus(control) }
         this.studio.fetch = fn(file: String) -> [parts.Sheet] { return this.fetch(file) }
         this.studio.say = fn(text: String) { this.say(text, true) }
+        this.studio.hint = fn(text: String) { this.say(text, false) }
+        this.studio.made = fn() { this.refreshTree() }
+        this.studio.tool = this.tool()
         this.studio.menu = fn(place: Vec2, hits: [parts.Hit], least: Float) { this.options.open(place.x, place.y, hits, least) }
         this.studio.search = fn(hint: String, hits: [parts.Hit]) { this.palette.open(hint, hits); this.root.focus.focus(this.palette.field) }
         this.studio.show = fn(file: String, line: Int) { this.openAt(file, line, 0) }
@@ -1417,7 +1436,7 @@ class Shell extends App {
             for i in 1..10 { if pressed("${i}") && i <= this.sheets.length { this.show(i - 1); this.focusPage() } }
             return
         }
-        if !ctrl && this.studio.canvas.focused && pressed("a") { this.studio.quick() }
+        if !ctrl && this.studio.keyed() && pressed("a") { this.studio.quick() }
         if !ctrl { return }
         if pressed("=") || pressed("+") || pressed("keypad +") { this.resizeAll(0.125) }
         if pressed("-") || pressed("keypad -") { this.resizeAll(-0.125) }
@@ -1447,7 +1466,7 @@ class Shell extends App {
         if pressed("t") { this.findName() }
         if pressed("f") { this.findText() }
         if pressed("h") { this.findText(true) }
-        if pressed("g") && !this.studio.canvas.focused { this.findLine() }
+        if pressed("g") && !this.studio.keyed() { this.findLine() }
         if pressed("n") { this.make(this.project, false) }
         if pressed("e") { this.switchView() }
         if pressed("b") { this.toggleSide() }

@@ -12,12 +12,14 @@ import game.graphics as gfx
 import game.ui as ui
 import game.ui.code as code
 import json
+import game.system as system
 import look
 import outline
 import pages
 import panels
 import parts
 import path
+import service
 import strings
 
 // Design, both, or text.
@@ -63,6 +65,12 @@ class Studio {
     var menu: fn(Vec2, [parts.Hit], Float) = fn(place: Vec2, hits: [parts.Hit], least: Float) {}
     var focus: fn(ui.Control) = fn(control: ui.Control) {}
     var say: fn(String) = fn(text: String) {}
+    var hint: fn(String) = fn(text: String) {}
+    // Files came or changed on the disk.
+    var made: fn() = fn() {}
+    var tool: String = "rook"
+    private var adder: service.Runner = service.Runner()
+    private var trouble: String = ""
     private var books: collections.Map<String, book.Book> = collections.Map<String, book.Book>()
     private var modes: collections.Map<String, String> = collections.Map<String, String>()
     private var left: Float = 220
@@ -148,9 +156,10 @@ class Studio {
         for file in sources {
             let text = match fs.readText(file) { Ok(text) => text, Err(_) => "" }
             if size.x == 0 { size = sizeIn(text) }
-            if styles.length > 0 { continue }
+            if made.used { continue }
             for names in callsIn(text, "panels.page(") {
                 if names.length == 0 || names[0] != made.name { continue }
+                made.used = true
                 for name in names { if strings.endsWith(name, ".style") { styles.push(name) } else if name != made.name && strings.endsWith(name, ".ui") { pieces.push(name) } }
             }
         }
@@ -161,6 +170,7 @@ class Studio {
         this.recall(made, styles, pieces)
         sheet.linked = collections.filter(made.linked(), fn(other: parts.Sheet) -> Bool { return other != sheet })
         this.books.set(sheet.path, made)
+        if made.draft.problem != "" && !this.modes.contains(sheet.path) { this.setMode(sheet.path, "split") }
     }
     private fn sheetsIn(folder: String) -> [String] { let list: [String] = []; this.walk(folder, [".style"], list, 0); return list }
     fn forget(file: String) { _ = this.books.remove(file) }
@@ -253,6 +263,27 @@ class Studio {
             this.offer(Vec2(mouseX(), mouseY()), hits)
         }
     }
+    // Writes the module that brings the page into the program.
+    private fn connect(b: book.Book) {
+        let say = this.say
+        let name = strings.replace(path.name(b.name), ".ui", "")
+        if !strings.contains("abcdefghijklmnopqrstuvwxyz", strings.lower(substring(name, 0, 1))) || strings.contains(name, "-") || strings.contains(name, " ") { say("A module needs a name of letters and digits"); return }
+        let file = path.join(this.project, "src/${name}.rook")
+        if disk.exists(file) { say("src/${name}.rook already exists"); return }
+        let names = [b.name]
+        for style in b.styleNames() { names.push(style) }
+        for piece in b.pieceNames() { names.push(piece) }
+        let quoted = collections.map(names, fn(name: String) -> String { return "\"${name}\"" })
+        match disk.store(file, "import panels as panels\n\n@generate panels.page(${strings.join(quoted, ", ")})\n") { Ok(_) => {}, Err(message) => { say(message); return } }
+        b.used = true
+        let made = this.made
+        let hint = this.hint
+        made()
+        let config = match fs.readText(path.join(this.project, "rook.json")) { Ok(text) => text, Err(_) => "" }
+        if strings.contains(config, "\"panels\"") || system.mobile() { hint("Made src/${name}.rook. ${name}.load() gives the page"); return }
+        this.trouble = ""
+        match this.adder.start(this.tool, ["add", "registry:panels"], this.project) { Ok(_) => hint("Adding the package panels"), Err(message) => say(message) }
+    }
     private fn newSheet(b: book.Book) {
         let ask = this.name
         ask("Name of the style sheet", fn(name: String) {
@@ -316,6 +347,10 @@ class Studio {
             this.walk(path.join(this.project, "src"), [".rook"], sources, 0)
             var data = ""
             for e in b.at(b.first()) { data = e.get("data") }
+            // Without a name of its own, the page uses what its code already says.
+            if data == "" {
+                for e in b.whole.all() { for code in e.codes { for piece in code.pieces { if data == "" && piece.code && strings.startsWith(piece.text, "game.") { data = "game" } } } }
+            }
             for file in sources {
                 for line in strings.split(match fs.readText(file) { Ok(text) => text, Err(_) => "" }, "\n") {
                     let clean = strings.trim(line)
@@ -334,8 +369,7 @@ class Studio {
     fn quick() {
         for b in this.last {
             let hits: [parts.Hit] = []
-            for group in outline.kinds() { for kind in group.1 { hits.push(parts.Hit(kind.name, group.0, "", fn() { b.put([b.unnamed(kind.source)]) })) } }
-            for e in outline.templatesOf(b) { hits.push(parts.Hit(e.get("name"), "Template", "", fn() { b.put([outline.useOf(e)]) })) }
+            for group in outline.kindsOf(b) { for kind in group.1 { hits.push(parts.Hit(kind.name, group.0, "", fn() { b.put([b.unnamed(kind.source)]) })) } }
             let search = this.search
             search("Add an element", hits)
         }
@@ -358,6 +392,7 @@ class Studio {
         this.last = match mode { "text" => [], _ => this.bookOf(file) }
         let on = this.last.length > 0
         this.canvas.books = this.last
+        this.canvas.lent = on && this.outline.focused && !this.outline.field.focused
         this.outline.books = this.last
         this.pages.books = this.last
         for control in this.controls() { control.visible = on }
@@ -386,8 +421,19 @@ class Studio {
         this.splitEdge.place(x + own - 3, room.y, 7, room.h)
         return Box(x + own + 1, room.y, wide - own - 1, room.h)
     }
-    fn wire() { this.splitEdge.moved.connect(fn(by: Float) { this.half = clamp(this.half - by / max(1, this.canvas.width / max(0.05, 1 - this.half)), 0.15, 0.85) }) }
+    fn wire() {
+        this.adder.lines.connect(fn(line: (String, Bool)) { if strings.trim(line.0) != "" { this.trouble = line.0 } })
+        this.adder.ended.connect(fn(status: Int) {
+            let say = this.say
+            let made = this.made
+            let hint = this.hint
+            made()
+            if status == 0 { hint("Added the package panels") } else { say("Cannot add panels: ${this.trouble}") }
+        })
+        this.pages.wired.connect(fn(on: Bool) { for b in this.last { this.connect(b) } })
+        this.splitEdge.moved.connect(fn(by: Float) { this.half = clamp(this.half - by / max(1, this.canvas.width / max(0.05, 1 - this.half)), 0.15, 0.85) }) }
     fn step(seconds: Float) {
+        this.adder.poll()
         this.clock += seconds
         let look = this.clock > 1
         if look { this.clock = 0 }
@@ -396,11 +442,14 @@ class Studio {
             b.hold(this.pages.changing || this.picker.changing || this.canvas.adjusting())
             b.sync()
             this.follow(b)
+            // A new picture needs its file.
+            if b.added { b.added = false; for item in b.elements() { if b.chosen.length == 1 && item.tag == "image" && item.get("src") == "" && item.code("src").length == 0 { this.link("src") } } }
             b.lay(seconds)
             if look && !b.kept && !this.pages.busy() { this.remember(b) }
             if look && b.files.refresh() { b.touch() }
         }
     }
+    fn keyed() -> Bool { return this.canvas.focused || this.canvas.lent }
     fn restless() -> Bool { for b in this.last { return b.moves } return false }
     // The cursor in the text and the chosen element stay together.
     private fn follow(b: book.Book) {

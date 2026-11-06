@@ -24,7 +24,7 @@ class Window:
         self.main.write_text(MAIN)
         self.environment = dict(os.environ, XDG_DATA_HOME=str(self.data), CASIDE_ROOK=rook, CASIDE_SIZE="laptop")
 
-    def play(self, *steps, frames=60):
+    def play(self, *steps, frames=60, extra=(), renderer="software"):
         """Steps are texts for frames of their own, with an empty frame between them, or numbers of frames to wait. After HOLD, buttons stay
         down from one step to the next."""
         lines, at, held = ["0"], 6, False
@@ -43,7 +43,7 @@ class Window:
             at += 3
         replay = self.data.parent / "keys.input"
         replay.write_text("\n".join(lines) + "\n")
-        done = subprocess.run([rook, "run", repo, "--headless", "--renderer", "software", "--frames", str(at + frames),
+        done = subprocess.run([rook, "run", repo, "--headless", "--renderer", renderer, *extra, "--frames", str(at + frames),
                                "--input", replay, "--", self.project], env=self.environment, capture_output=True, text=True, timeout=100)
         assert done.returncode == 0, done.stderr
         return done
@@ -409,13 +409,13 @@ label { color: #ffcc00 }   /* gold */
 """
 
 
-def page(w, *steps, source=PAGE, style=STYLE, save=True):
+def page(w, *steps, source=PAGE, style=STYLE, save=True, **options):
     """Opens a page, does something, and returns its text and the text of its style sheet."""
     assets = w.project / "assets"
     assets.mkdir(exist_ok=True)
     (assets / "menu.ui").write_text(source)
     (assets / "menu.style").write_text(style)
-    w.play("ctrl p", "text=menu.ui", "enter", 6, *steps, 3, *(["ctrl s", 4] if save else []))
+    w.play("ctrl p", "text=menu.ui", "enter", 6, *steps, 3, *(["ctrl s", 4] if save else []), **options)
     return (assets / "menu.ui").read_text(), (assets / "menu.style").read_text()
 
 
@@ -467,12 +467,30 @@ def adds_elements(w):
     assert "<checkbox" in new and new.index('"two"') < new.index("<checkbox") < new.index("</row"), new
     new, _ = page(w, *click("mouse=305,606"), 3, source="")
     assert "<column" in new, new
+    # A template hides the usual element of its name, and a list keeps its one element.
+    source = """<template name="meter" size="Float = 4"><label>{size}</label></template>
+<column width="100%" height="100%">
+  <list id="all" each="item in game.items" row-height="20" height="60" width="200"><label>one</label></list>
+</column>
+"""
+    new, _ = page(w, *click(on(8, 8)), 2, "escape", 2, "a", 3, "text=meter", "enter", 4, source=source)
+    assert "</list>\n  <meter" in new and "value=" not in new, new
 
 
 def changes_styles(w):
     """A rule changes in its own file, which is saved with the page."""
     new, style = page(w, *click(ONE), *click("mouse=1650,334"), 3, "down", "enter", 4, *click("mouse=1700,686"), "ctrl a", "text=9", "enter")
     assert new == PAGE and style == STYLE.replace("radius: 4", "radius: 9"), (new, style)
+
+
+def starts_pages(w):
+    """From an empty page to a module of the program, with a class and its rule."""
+    panels = repo.parent / "CastrelEngine/examples/panels"
+    (w.project / "rook.json").write_text(json.dumps({"name": "demo", "entry": "src/main.rook", "dependencies": {"panels": str(panels)}}))
+    new, style = page(w, *click("mouse=929,355"), 3, "a", 3, "text=column", "enter", 5, *click("mouse=1545,214"), 4, "enter", 4, "text=bar", "enter", 6,
+                      *click("mouse=1700,278"), 4, "down", "enter", 4, *click("mouse=1700,566"), "text=8", "enter", 4, *click("mouse=600,700"), 4, *click("mouse=1590,394"), 5, source="", style="")
+    assert new == '<column spacing="6" width="100%" height="100%" items-x="stretch" class="bar"/>\n' and style == ".bar { padding: 8 }\n", (new, style)
+    assert (w.project / "src/menu.rook").read_text() == 'import panels as panels\n\n@generate panels.page("menu.ui", "menu.style")\n'
 
 
 def joins_text_and_picture(w):
@@ -494,6 +512,46 @@ def opens_broken_pages(w):
     assert page(w, *click(ONE), "delete", "a", 2, "escape", "ctrl e", 3, "ctrl e", source=source)[0] == source
 
 
+GAME = """import game
+import game.graphics as gfx
+import game.ui as ui
+import panels as panels
+
+@generate panels.page("menu.ui", "menu.style")
+
+class Shown extends App {
+    var root: ui.Root = ui.Root()
+    override fn init() { gfx.scaleMode("window"); gfx.sharp(); gfx.antialias(4); this.root.add(load()) }
+    override fn draw() { rect(0, 0, 640, 360, 0x14161a); this.root.place(0, 0, 640, 360); this.root.draw() }
+}
+fn main() { run(Shown(), 640, 360, "Shown", 1) }
+"""
+
+
+def looks_like_the_game(w):
+    """The picture of a page has the same pixels as its game."""
+    from PIL import Image
+    source = """<column id="all" padding="10" spacing="8">
+  <row spacing="6"><heading>Night watch</heading><button id="one" width="90">Battle</button></row>
+  <progress id="health" value="0.7" width="140"/><slider id="sound" value="0.4" width="140"/><checkbox id="music" value="true">Music</checkbox>
+  <scroll height="60" width="200"><column spacing="4"><label>One</label><label>Two</label><label>Three</label><label>Four</label></column></scroll>
+</column>
+"""
+    style = "button { fill: #704020; radius: 6; border: 2 #ffcc88; shadow: 0 2 4 #00000080 }\n"
+    panels = repo.parent / "CastrelEngine/examples/panels"
+    (w.project / "rook.json").write_text(json.dumps({"name": "demo", "entry": "src/main.rook", "dependencies": {"panels": str(panels)}}))
+    w.main.write_text(GAME)
+    shots = [w.data.parent / "game.png", w.data.parent / "canvas.png"]
+    page(w, "0", 3, "g", 3, "mouse=1600,880", source=source, style=style, save=False, extra=["--screenshot", shots[1]], renderer="gl")
+    done = subprocess.run([rook, "run", w.project, "--headless", "--renderer", "gl", "--frames", "40", "--screenshot", shots[0]], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    game, canvas = [Image.open(shot).convert("RGB") for shot in shots]
+    # The page begins above the visible part.
+    wanted = game.crop((0, 10, 640, 350)).tobytes()
+    places = [(x, y) for x in range(586, 592) for y in range(121, 128) if canvas.crop((x, y + 10, x + 640, y + 350)).tobytes() == wanted]
+    assert len(places) == 1, places
+
+
 def run(test):
     with tempfile.TemporaryDirectory() as folder:
         try:
@@ -502,7 +560,7 @@ def run(test):
             return f"{test.__name__}:{error.__traceback__.tb_next.tb_lineno}: {error!r}"[:600]
 
 
-tests = [keeps_pages, changes_one_attribute, moves_elements, adds_elements, changes_styles, joins_text_and_picture, keeps_unsaved_pages, opens_broken_pages, changes_files_beside_brackets, survives_empty_lists, changes_found_text, keeps_the_palette_open, edits_lines, switches_files, goes_back, finds_again, saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
+tests = [looks_like_the_game, keeps_pages, changes_one_attribute, moves_elements, adds_elements, changes_styles, starts_pages, joins_text_and_picture, keeps_unsaved_pages, opens_broken_pages, changes_files_beside_brackets, survives_empty_lists, changes_found_text, keeps_the_palette_open, edits_lines, switches_files, goes_back, finds_again, saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
          pauses_programs, debugs_new_code, stops_programs, completes, formats, jumps, paints, fills_and_undoes, places_things, moves_and_edits_things, types_fast, makes_levels, switches_to_text, keeps_unsaved_levels]
 wanted = sys.argv[2:]
 with concurrent.futures.ThreadPoolExecutor(4) as pool:

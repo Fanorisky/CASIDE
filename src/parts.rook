@@ -133,8 +133,11 @@ fn picture(name: String, c: look.Palette) -> Picture {
     if strings.endsWith(lower, ".rksl") || strings.endsWith(lower, ".glsl") { return Picture("shader", c.picture) }
     if strings.endsWith(lower, ".json") || strings.endsWith(lower, ".cdb") { return Picture("braces", c.data) }
     if strings.endsWith(lower, ".tmj") { return Picture("level", c.good) }
+    if strings.endsWith(lower, ".ui") { return Picture("screens", c.accent) }
+    if strings.endsWith(lower, ".style") { return Picture("brush", c.warning) }
     for end in [".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif"] { if strings.endsWith(lower, end) { return Picture("picture", c.picture) } }
     for end in [".wav", ".ogg", ".mp3", ".flac"] { if strings.endsWith(lower, end) { return Picture("sound", c.sound) } }
+    for end in [".ttf", ".otf", ".woff2"] { if strings.endsWith(lower, end) { return Picture("letter", c.muted) } }
     for end in [".md", ".txt"] { if strings.endsWith(lower, end) { return Picture("text", c.muted) } }
     return Picture("file", c.faint)
 }
