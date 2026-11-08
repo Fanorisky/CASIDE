@@ -160,6 +160,8 @@ class Canvas extends parts.Part {
         var tall = 0.0
         for board in b.boards { wide = max(wide, board.x + board.screen.width); tall = max(tall, board.y + board.screen.height) }
         this.frame(b, Box(0, 0, wide, tall))
+        // Several screens are too small to work on in a narrow window.
+        if b.zoom < 0.4 && b.boards.length > 1 { this.frame(b, Box(b.boards[0].x, b.boards[0].y, b.boards[0].screen.width, b.boards[0].screen.height)) }
     }
     fn frameChosen(b: book.Book) {
         for board in b.boards { for key in b.chosen { for box in board.boxOf(key) { this.frame(b, Box(board.x + box.x, board.y + box.y, box.w, box.h)); return } } }
@@ -690,15 +692,21 @@ class Canvas extends parts.Part {
             this.look.note(item.hint, box.x + 9, box.y, 24, this.look.colors.text)
         }
     }
+    private fn gapAbove(b: book.Book, board: book.Board) -> Float {
+        var gap = 10000.0
+        for other in b.boards { if other.y < board.y { gap = min(gap, board.y - other.y - other.screen.height) } }
+        return gap
+    }
     private fn paintBoard(b: book.Book, board: book.Board) {
         let c = this.look.colors
         let box = this.onScreen(b, board, Box(0, 0, board.screen.width, board.screen.height))
         let area = this.area()
         if !box.overlaps(area) { return }
+        let named = b.boards.length < 2 || board == b.boards[0] || board.y * b.zoom < 1 || this.gapAbove(b, board) * b.zoom >= 24
         let name = this.look.cutNote(board.screen.name, max(20, box.w - 70))
-        this.look.note(name, box.x, box.y - 22, 20, c.muted)
+        if named { this.look.note(name, box.x, box.y - 22, 20, c.muted) }
         let size = "${int(board.screen.width)} × ${int(board.screen.height)}"
-        if box.w > this.look.noteWidth(name) + this.look.noteWidth(size) + 16 { this.look.note(size, box.x + box.w - this.look.noteWidth(size), box.y - 22, 20, c.faint) }
+        if named && box.w > this.look.noteWidth(name) + this.look.noteWidth(size) + 16 { this.look.note(size, box.x + box.w - this.look.noteWidth(size), box.y - 22, 20, c.faint) }
         for i in 1..6 { gfx.rectangle(box.x - i, box.y - i + 3, box.w + i * 2, box.h + i * 2, gfx.Color(0, 0.05)) }
         look.fill(box.x - 1, box.y - 1, box.w + 2, box.h + 2, c.line)
         look.fill(box.x, box.y, box.w, box.h, b.ground)
