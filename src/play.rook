@@ -1,0 +1,298 @@
+// The running game inside the window, with its own row of tools.
+namespace play
+import game
+import game.embed as embed
+import game.events as events
+import game.graphics as gfx
+import game.input as input
+import game.ui as ui
+import look
+import parts
+
+class Size {
+    var name: String
+    var width: Int
+    var height: Int
+}
+fn sizes() -> [Size] {
+    return [Size("Fill", 0, 0), Size("Phone", 772, 360), Size("Phone upright", 360, 772), Size("Laptop", 1807, 910), Size("Full HD", 1920, 1080), Size("Size of the game", -1, -1)]
+}
+
+// Holds the picture. With the focus, all keys belong to the game.
+class Screen extends parts.Part {
+    var shown: fn() = fn() {}
+    constructor(style: look.Look) { super(style); this.focusable = true }
+    override fn keepsFocus() -> Bool { return true }
+    override fn holdsPointer() -> Bool { return true }
+    override fn acceptsText() -> Bool { return true }
+    override fn activate() {}
+    override fn draw() { let shown = this.shown; shown() }
+}
+
+private fn tool(style: look.Look, icon: String, hint: String) -> parts.Tool { let made = parts.Tool(style, icon); made.hint = hint; return made }
+
+class Pane {
+    var look: look.Look
+    var screen: Screen
+    var again: parts.Tool
+    var hold: parts.Tool
+    var once: parts.Tool
+    var size: parts.Tool
+    var sound: parts.Tool
+    var side: parts.Tool
+    var apart: parts.Tool
+    var whole: parts.Tool
+    var shut: parts.Tool
+    var retry: parts.Tool
+    var report: parts.Tool
+    var edge: parts.Edge
+    // Whether the pane is there, in front of the files, beside them, or over the whole window.
+    var open: Bool = false
+    var front: Bool = false
+    var filling: Bool = false
+    // "tab", "beside" or "window".
+    var where: String = "tab"
+    // Whether this project has shown a window before, so that the pane can open at once.
+    var known: Bool = false
+    var share: Float = 0.5
+    var format: Int = 0
+    var stopped: Bool = false
+    var attached: events.Signal<Bool> = events.Signal<Bool>()
+    var sized: events.Signal<Box> = events.Signal<Box>()
+    // "", "starting", "running", "ended" or "failed".
+    var phase: String = ""
+    var problem: String = ""
+    private var hosts: [embed.Host] = []
+    private var bar: Box = Box(0, 0, 0, 0)
+    private var room: Box = Box(0, 0, 0, 0)
+    private var own: (Int, Int) = (0, 0)
+    private var muted: Bool = false
+    private var counted: Int = 0
+    private var clock: Float = 0
+    private var rate: Int = 0
+    private var since: Float = 0
+
+    constructor(style: look.Look) {
+        this.look = style
+        this.screen = Screen(style)
+        this.again = tool(style, "again", "Start again (Ctrl Shift F5)")
+        this.hold = tool(style, "pause", "")
+        this.once = tool(style, "step", "One frame")
+        this.size = parts.Tool(style, "screens", "Fill")
+        this.size.hint = "Size of the screen"
+        this.sound = tool(style, "speaker", "")
+        this.side = tool(style, "split", "")
+        this.apart = tool(style, "apart", "Move to its own window. The game starts again.")
+        this.whole = tool(style, "whole", "Fill the screen. Shift Esc returns.")
+        this.shut = tool(style, "close", "Stop and close")
+        this.retry = parts.Tool(style, "play", "Run again")
+        this.report = parts.Tool(style, "text", "Show the output")
+        this.edge = parts.Edge(style, true)
+        this.screen.shown = fn() { this.paint() }
+        this.edge.moved.connect(fn(by: Float) { if this.room.w > 0 { this.share = clamp(this.share - by * this.share / this.room.w, 0.2, 0.8) } })
+        this.hold.clicked.connect(fn(on: Bool) { this.pause() })
+        this.once.clicked.connect(fn(on: Bool) { for host in this.hosts { if !host.paused { host.pause(true) } else { host.step() } } })
+        this.sound.clicked.connect(fn(on: Bool) { this.muted = !this.muted; for host in this.hosts { host.mute(this.muted) } })
+        this.size.clicked.connect(fn(on: Bool) { this.sized.emit(this.size.bounds()) })
+    }
+    private fn row() -> [parts.Tool] { return [this.again, this.hold, this.once, this.size, this.sound, this.side, this.apart, this.whole, this.shut] }
+    fn controls() -> [ui.Control] {
+        let list: [ui.Control] = [this.screen, this.edge, this.retry, this.report]
+        for tool in this.row() { list.push(tool) }
+        return list
+    }
+    fn hints() { for tool in this.row() { tool.drawHint() } }
+    // Seconds that the program runs without a picture.
+    fn waited() -> Float { return match this.phase { "starting" => this.since, _ => 0.0 } }
+    fn live() -> Bool { return this.phase == "running" }
+    fn beside() -> Bool { return this.open && this.where == "beside" }
+    fn covers() -> Bool { return this.open && (this.filling || this.front && this.where != "beside") }
+    fn shows() -> Bool { return this.beside() || this.covers() }
+    fn holds() -> Bool { return this.screen.visible && this.screen.focused && this.live() }
+
+    // Before the program starts, which finds the memory of this pane.
+    fn begin() {
+        this.drop()
+        this.problem = ""
+        if this.where == "window" { this.open = false; this.phase = ""; return }
+        this.hosts = [embed.Host()]
+        this.phase = "starting"
+        this.since = 0
+        this.counted = 0
+        this.rate = 0
+        this.own = (0, 0)
+        for host in this.hosts { host.mute(this.muted) }
+        this.fit()
+        if this.known { this.open = true; this.front = true }
+    }
+    fn launched() { for host in this.hosts { host.launched() } }
+    fn end(status: Int, problem: String) {
+        if this.phase == "" { return }
+        this.phase = match status { 0 => "ended", _ => "failed" }
+        this.problem = problem
+        if status == 0 && this.where != "beside" { this.close() }
+        this.filling = false
+    }
+    fn close() { this.drop(); this.open = false; this.front = false; this.filling = false; this.phase = "" }
+    private fn drop() { for host in this.hosts { host.close() } this.hosts.clear() }
+    fn pause() { for host in this.hosts { host.pause(!host.paused) } }
+    fn use(format: Int) {
+        this.format = format
+        this.own = (0, 0)
+        for host in this.hosts { if host.attached() { this.own = (host.canvasWidth(), host.canvasHeight()) } }
+        this.fit()
+    }
+
+    // Places the tools above the picture. A closed pane also learns its size, for the next game.
+    fn place(box: Box, tall: Float, compact: Bool) {
+        let shown = this.shows()
+        this.bar = Box(box.x, box.y, box.w, match this.filling { true => 0.0, false => tall })
+        this.room = Box(box.x, box.y + this.bar.h, box.w, max(1, box.h - this.bar.h))
+        this.screen.visible = shown
+        this.screen.place(this.room.x, this.room.y, this.room.w, this.room.h)
+        this.edge.visible = this.beside() && !this.filling
+        this.edge.place(box.x - 4, box.y, 7, box.h)
+        let paused = this.held()
+        this.hold.icon = match paused { true => "play", false => "pause" }
+        this.hold.hint = match paused { true => "Continue", false => "Pause" }
+        this.hold.tint = match paused { true => this.look.colors.good, false => -1 }
+        this.sound.icon = match this.muted { true => "speaker off", false => "speaker" }
+        this.sound.hint = match this.muted { true => "Sound on", false => "Sound off" }
+        this.side.hint = match this.where { "beside" => "Show as a tab", _ => "Show beside the files" }
+        this.side.lit = this.where == "beside"
+        this.size.label = match box.w < 420 { true => "", false => sizes()[this.format].name }
+        for tool in this.row() { tool.visible = shown && !this.filling }
+        this.side.visible = this.side.visible && !compact
+        for tool in [this.hold, this.once] { tool.enabled = this.live() }
+        let button = tall - 6
+        var left = box.x + 6
+        for tool in [this.again, this.hold, this.once] { tool.place(left, box.y + 3, button, button); left += button }
+        left += 8
+        this.size.place(left, box.y + 3, this.size.wide(button), button)
+        var right = box.x + box.w - 6
+        for tool in [this.shut, this.whole, this.apart, this.side, this.sound] { if !tool.visible { continue } right -= button; tool.place(right, box.y + 3, button, button) }
+        let over = shown && (this.phase == "failed" || this.phase == "ended")
+        let middle = floor(this.room.x + this.room.w / 2)
+        let line = floor(this.room.y + this.room.h / 2) + 14
+        this.retry.visible = over
+        this.report.visible = over && this.phase == "failed"
+        this.retry.tint = this.look.colors.good
+        let first = this.retry.wide(28)
+        let second = match this.report.visible { true => this.report.wide(28) + 8, false => 0.0 }
+        this.retry.place(middle - floor((first + second) / 2), line, first, 28)
+        this.report.place(this.retry.x + first + 8, line, this.report.wide(28), 28)
+        this.fit()
+    }
+    private fn held() -> Bool { for host in this.hosts { return host.paused } return false }
+    private fn fit() {
+        let sharp = gfx.sharpness()
+        let wide = max(1, floor(this.room.w * sharp))
+        let high = max(1, floor(this.room.h * sharp))
+        let want = sizes()[match this.filling { true => 0, false => this.format }]
+        var width = wide
+        var height = high
+        var scale = sharp
+        if want.width > 0 {
+            scale = min(sharp * 2, min(wide / want.width, high / want.height))
+            width = max(1, floor(want.width * scale))
+            height = max(1, floor(want.height * scale))
+        } else if want.width < 0 && this.own.0 > 0 && this.own.1 > 0 {
+            scale = min(wide / this.own.0, high / this.own.1)
+            if scale >= 1 { scale = floor(scale) }
+            width = max(1, floor(this.own.0 * scale))
+            height = max(1, floor(this.own.1 * scale))
+        }
+        for host in this.hosts { _ = host.resize(int(width), int(height), scale) }
+    }
+    // Where the picture begins. An old picture keeps its size until the next one arrives.
+    private fn corner(host: embed.Host) -> Vec2 {
+        let sharp = gfx.sharpness()
+        return Vec2(floor((this.room.x + this.room.w / 2) * sharp - host.width() / 2 + 0.5) / sharp, floor((this.room.y + this.room.h / 2) * sharp - host.height() / 2 + 0.5) / sharp)
+    }
+    // `free` is false while a list or a question lies above.
+    fn step(dt: Float, free: Bool) {
+        for host in this.hosts {
+            if this.phase != "starting" && this.phase != "running" { return }
+            host.update()
+            this.since += dt
+            if this.phase == "starting" && host.image != 0 {
+                this.phase = "running"
+                this.known = true
+                if this.format == sizes().length - 1 { this.own = (host.canvasWidth(), host.canvasHeight()) }
+                this.open = true
+                this.front = true
+                this.attached.emit(true)
+            }
+            this.clock += dt
+            if this.clock >= 0.5 { this.rate = int(floor((host.frames() - this.counted) / this.clock + 0.5)); this.counted = host.frames(); this.clock = 0 }
+            let corner = this.corner(host)
+            let sharp = gfx.sharpness()
+            let kept = match input.modifier("shift") { true => ["f5", "escape"], false => ["f5"] }
+            let over = free && this.screen.visible && this.screen.hovered
+            host.send(free && this.holds(), over, (mouseX() - corner.x) * sharp, (mouseY() - corner.y) * sharp, kept)
+        }
+    }
+    fn points() -> Bool { return this.live() && this.screen.visible && this.screen.hovered }
+    fn cursor() { for host in this.hosts { host.cursor() } }
+
+    // Below the tools, before they are drawn.
+    fn back() {
+        if !this.shows() || this.filling { return }
+        let c = this.look.colors
+        look.fill(this.bar.x, this.bar.y, this.bar.w, this.bar.h, c.frame)
+        look.fill(this.bar.x, this.bar.y + this.bar.h - 1, this.bar.w, 1, c.line)
+        let left = this.size.x + this.size.width + 10
+        let right = this.sound.x - 10
+        for host in this.hosts {
+            if !this.live() || host.width() == 0 { continue }
+            let speed = match host.paused || this.stopped { true => "", false => "${this.rate} fps" }
+            for text in ["${host.width()} × ${host.height()}   ${speed}", speed] {
+                if this.look.noteWidth(text) > right - left { continue }
+                this.look.note(text, right - this.look.noteWidth(text), this.bar.y, this.bar.h, c.muted)
+                break
+            }
+        }
+    }
+    private fn paint() {
+        let c = this.look.colors
+        let room = this.room
+        look.fill(room.x, room.y, room.w, room.h, match this.filling { true => 0, false => c.frame })
+        gfx.push()
+        gfx.clip(room.x, room.y, room.w, room.h)
+        for host in this.hosts { let corner = this.corner(host); if host.image != 0 { host.draw(corner.x, corner.y) } }
+        gfx.pop()
+        let middle = floor(room.y + room.h / 2)
+        if this.phase == "starting" { if this.since > 0.3 { this.center("Starting…", middle - 15, c.muted) } return }
+        if this.phase == "failed" || this.phase == "ended" {
+            gfx.rectangle(room.x, room.y, room.w, room.h, gfx.Color(c.frame, 0.86))
+            this.center(match this.phase { "failed" => "The game stopped because of an error", _ => "The game ended" }, middle - 44, c.text)
+            if this.problem != "" { this.small(this.problem, middle - 18, c.error) }
+            return
+        }
+        if this.stopped { this.chip("The debugger holds the game") }
+        else if this.held() { this.chip("Paused") }
+        if this.holds() && !this.filling {
+            gfx.outline(room.x, room.y, room.w, room.h, 1, gfx.Color(c.accent), 0)
+            if this.told < 3 && !this.held() && !this.stopped { this.told += delta(); this.chip("The game has the keyboard. Shift Esc returns.") }
+        }
+    }
+    private var told: Float = 0
+    private fn center(text: String, y: Float, color: Int) {
+        let line = this.look.cut(text, this.room.w - 32)
+        this.look.write(line, floor(this.room.x + (this.room.w - this.look.width(line)) / 2), y, 30, color)
+    }
+    private fn small(text: String, y: Float, color: Int) {
+        let line = this.look.cutNote(text, this.room.w - 32)
+        this.look.note(line, floor(this.room.x + (this.room.w - this.look.noteWidth(line)) / 2), y, 24, color)
+    }
+    private fn chip(text: String) {
+        let c = this.look.colors
+        let line = this.look.cutNote(text, this.room.w - 40)
+        let wide = this.look.noteWidth(line) + 20
+        let x = floor(this.room.x + (this.room.w - wide) / 2)
+        let y = this.room.y + this.room.h - 36
+        gfx.roundedRect(x, y, wide, 24, 5, gfx.Color(c.raised, 0.94))
+        gfx.outline(x, y, wide, 24, 1, gfx.Color(c.strong), 5)
+        this.look.note(line, x + 10, y, 24, c.text)
+    }
+}

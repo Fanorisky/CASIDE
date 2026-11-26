@@ -202,6 +202,14 @@ fn icon(name: String, x: Float, y: Float, size: Float, color: Int) {
     else if name == "space" { p.moveTo(2.4, 5).lineTo(2.4, 11).moveTo(13.6, 5).lineTo(13.6, 11).moveTo(4.4, 8).lineTo(11.6, 8).stroke(weight, ink) }
     else if name == "screens" { p.rectangle(1.8, 3, 8.6, 7, 1).moveTo(4, 12.6).lineTo(8.2, 12.6).rectangle(11.8, 5.4, 3, 7.2, 0.8).stroke(weight, ink) }
     else if name == "part" { p.moveTo(8, 1.8).lineTo(14.2, 8).lineTo(8, 14.2).lineTo(1.8, 8).close().moveTo(8, 5.6).lineTo(10.4, 8).lineTo(8, 10.4).lineTo(5.6, 8).close().stroke(1.1, ink) }
+    else if name == "again" { p.moveTo(12.6, 5.4).curveTo(10.6, 2.4, 7, 3).curveTo(3, 3.8, 3, 8).curveTo(3.2, 12.8, 8, 13).curveTo(11.6, 12.9, 12.8, 9.8).moveTo(13, 2.2).lineTo(12.8, 5.7).lineTo(9.3, 5.5).stroke(weight, ink) }
+    else if name == "step" { p.moveTo(4, 3.6).lineTo(9.6, 8).lineTo(4, 12.4).close().rectangle(10.6, 3.6, 1.8, 8.8, 0.6).fill(ink) }
+    else if name == "speaker" || name == "speaker off" {
+        p.moveTo(2, 6).lineTo(4.4, 6).lineTo(7.8, 3.2).lineTo(7.8, 12.8).lineTo(4.4, 10).lineTo(2, 10).close()
+        if name == "speaker" { p.moveTo(10, 5.8).curveTo(11.8, 8, 10, 10.2).moveTo(12, 4).curveTo(15, 8, 12, 12) } else { p.moveTo(10.4, 6.2).lineTo(14, 9.8).moveTo(14, 6.2).lineTo(10.4, 9.8) }
+        p.stroke(weight, ink)
+    } else if name == "apart" { p.moveTo(7, 3.4).lineTo(3, 3.4).lineTo(3, 13).lineTo(12.6, 13).lineTo(12.6, 9).moveTo(9.4, 2.6).lineTo(13.4, 2.6).lineTo(13.4, 6.6).moveTo(13.2, 2.8).lineTo(7.4, 8.6).stroke(weight, ink) }
+    else if name == "whole" { p.moveTo(2.8, 6).lineTo(2.8, 2.8).lineTo(6, 2.8).moveTo(10, 2.8).lineTo(13.2, 2.8).lineTo(13.2, 6).moveTo(13.2, 10).lineTo(13.2, 13.2).lineTo(10, 13.2).moveTo(6, 13.2).lineTo(2.8, 13.2).lineTo(2.8, 10).stroke(weight, ink) }
     else if name == "split" { p.rectangle(2, 3, 12, 10, 1.4).moveTo(8, 3).lineTo(8, 13).stroke(weight, ink) }
     else if name == "link" { p.moveTo(6.6, 9.4).lineTo(9.4, 6.6).moveTo(7.4, 4.8).lineTo(9, 3.2).curveTo(11, 1.6, 12.8, 3.2).curveTo(14.4, 5, 12.8, 7).lineTo(11.2, 8.6).moveTo(8.6, 11.2).lineTo(7, 12.8).curveTo(5, 14.4, 3.2, 12.8).curveTo(1.6, 11, 3.2, 9).lineTo(4.8, 7.4).stroke(weight, ink) }
     else { assert(false, "unknown icon ${name}") }

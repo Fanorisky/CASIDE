@@ -22,6 +22,7 @@ import level
 import look
 import parts
 import path
+import play
 import process
 import service
 import stage
@@ -117,6 +118,12 @@ class Shell extends App {
     private var more: parts.Tool
     private var panelTool: parts.Tool
     private var add: parts.Tool
+    private var pane: play.Pane
+    private var modeTool: parts.Tool
+    // The first error since the program started.
+    private var fault: String = ""
+    private var wordy: Bool = false
+    private var returning: Bool = false
     private var shut: parts.Tool
 
     constructor(style: look.Look, project: String) {
@@ -127,6 +134,9 @@ class Shell extends App {
         this.tree = parts.FileTree(style)
         this.tabs = parts.FileTabs(style)
         this.trail = parts.Trail(style)
+        this.pane = play.Pane(style)
+        this.modeTool = parts.Tool(style, "down")
+        this.modeTool.hint = "Where the game appears"
         this.finder = parts.Finder(style, "Search files and commands")
         this.pages = parts.PageTabs(style, ["Problems", "Output", "Search", "Debug"])
         this.notes = parts.NoteList(style, "")
@@ -172,7 +182,11 @@ class Shell extends App {
         return []
     }
     private fn paged() -> Bool { return this.studio.canvas.visible }
-    private fn focusPage() { this.arrange(); if this.paged() && !this.palette.visible && !this.ask.visible { if this.area.visible && this.area.focused { return } this.root.focus.focus(this.studio.canvas); return } if this.desk().length > 0 && !this.palette.visible && !this.ask.visible { this.root.focus.focus(this.stage); return } if this.area.visible && !this.palette.visible && !this.ask.visible { this.root.focus.focus(this.area) } }
+    private fn focusPage() {
+        this.arrange()
+        if this.pane.covers() && !this.palette.visible && !this.ask.visible { if this.pane.live() { this.root.focus.focus(this.pane.screen) } else { this.root.focus.clear() } return }
+        if this.paged() && !this.palette.visible && !this.ask.visible { if this.area.visible && this.area.focused { return } this.root.focus.focus(this.studio.canvas); return } if this.desk().length > 0 && !this.palette.visible && !this.ask.visible { this.root.focus.focus(this.stage); return } if this.area.visible && !this.palette.visible && !this.ask.visible { this.root.focus.focus(this.area) }
+    }
 
     // Files and folders
     private fn read(folder: String) -> [parts.Entry] {
@@ -231,6 +245,7 @@ class Shell extends App {
         if !disk.isFolder(folder) { this.say("The folder ${folder} does not exist", true); return }
         this.keep()
         this.runner.stop()
+        this.pane.close()
         this.session.end()
         this.session.stops.clear()
         this.project = folder
@@ -440,6 +455,7 @@ class Shell extends App {
         }
     }
     private fn show(index: Int) {
+        this.pane.front = false
         this.current = index
         this.tabs.selected = index
         let sheet = this.sheets[index]
@@ -731,21 +747,57 @@ class Shell extends App {
         if this.project == "" { return }
         this.storeAll()
         this.output.wipe()
-        this.page(1)
+        this.fault = ""
+        this.wordy = false
+        this.returning = false
+        if this.pane.where == "window" { this.page(1) }
         let words = match watched { true => ["debug", "--json", "--watch"], false => ["run", "--watch"] }
         this.output.write("$ rook ${words[0]} --watch", this.look.colors.faint)
         this.session.end()
-        match this.runner.start(this.tool(), words, this.project) {
+        this.pane.begin()
+        let started = this.runner.start(this.tool(), words, this.project)
+        this.pane.launched()
+        match started {
             Ok(_) => { this.missing = this.lacks(); if watched { this.session.begin(this.project) } }
-            Err(message) => this.output.write(message, this.look.colors.error)
+            Err(message) => { this.output.write(message, this.look.colors.error); this.pane.close(); this.page(1) }
         }
+    }
+    // Shows the game as a tab, beside the files or in a window of its own.
+    private fn show2(where: String) {
+        let before = this.pane.where
+        if before == where { return }
+        this.pane.where = where
+        this.kept = ""
+        if where == "window" || before == "window" {
+            if where == "window" { this.pane.close() }
+            if this.runner.running() { this.restart() }
+            return
+        }
+        this.pane.front = this.pane.open
+        this.focusPage()
+    }
+    private fn closeGame() { this.halt(); this.pane.close(); this.focusPage() }
+    private fn fill(on: Bool) {
+        this.pane.filling = on
+        _ = display.setFullscreen(on)
+        if on { this.arrange(); this.root.focus.focus(this.pane.screen) }
+    }
+    private fn modes(place: Vec2, least: Float) {
+        let hits: [parts.Hit] = []
+        for item in [("tab", "Run in a tab"), ("beside", "Run beside the files"), ("window", "Run in its own window")] {
+            hits.push(parts.Hit(item.1, "", match this.pane.where == item.0 { true => "✓", false => "" }, fn() { this.show2(item.0) }))
+        }
+        this.options.open(place.x, place.y, hits, least)
     }
 
     private fn restart() { this.start(this.session.on) }
 
     // Debugging
     private fn go() { if this.session.paused { this.step("c") } else if this.session.on { this.say("The program runs already. Shift F5 stops it.") } else { this.start(true) } }
-    private fn step(command: String) { this.session.resume(command) }
+    private fn step(command: String) {
+        this.session.resume(command)
+        if command == "c" && this.returning && this.pane.open { this.returning = false; this.pane.front = true; this.focusPage() }
+    }
     private fn hold() { if this.session.paused { this.step("c") } else { this.session.pause() } }
     private fn toggleStop(line: Int) {
         for sheet in this.here() {
@@ -795,6 +847,8 @@ class Shell extends App {
         this.session.stops.clear()
     }
     private fn stand(frame: debug.Frame) {
+        // Going on also returns to the game, if that is where it stopped.
+        if this.pane.covers() { this.returning = true; if this.pane.filling { this.fill(false) } }
         this.messageTime = 0
         this.page(3)
         if disk.exists(frame.file) {
@@ -835,6 +889,8 @@ class Shell extends App {
     private fn halt() {
         if !this.runner.running() { return }
         this.runner.stop()
+        if this.pane.where == "beside" { this.pane.end(0, "") } else { this.pane.close() }
+        this.focusPage()
         this.messageTime = 0
         this.session.end()
         this.output.write("Stopped", this.look.colors.faint)
@@ -963,6 +1019,9 @@ class Shell extends App {
             parts.Hit("Run without the debugger", "", "Ctrl F5", fn() { this.start() }),
             parts.Hit("Start again", "", "Ctrl Shift F5", fn() { this.restart() }),
             parts.Hit("Stop the program", "", "Shift F5", fn() { this.halt() }),
+            parts.Hit("Run in a tab", "", "", fn() { this.show2("tab") }),
+            parts.Hit("Run beside the files", "", "", fn() { this.show2("beside") }),
+            parts.Hit("Run in its own window", "", "", fn() { this.show2("window") }),
             parts.Hit("Pause or continue the program", "", "F6", fn() { this.hold() }),
             parts.Hit("Set or remove a breakpoint", "", "F9", fn() { this.toggleStop(this.area.document.caret.line) }),
             parts.Hit("Remove all breakpoints", "", "", fn() { this.clearStops() }),
@@ -1056,7 +1115,7 @@ class Shell extends App {
     // Text that is not saved yet also stays, so closing the window never loses it.
     private fn keep() {
         if this.project == "" { return }
-        var state = "${this.current}"
+        var state = "${this.current} ${this.pane.where} ${this.pane.known} ${this.pane.format} ${this.pane.share}"
         for sheet in this.everything() { for item in sheet.level { state += " ${item.version}" } state += " ${sheet.path} ${sheet.document.version} ${sheet.stored} ${sheet.document.caret.line} ${sheet.document.caret.column}" }
         var stops = ""
         for pair in this.session.stops.items() { for stop in pair.1 { stops += "${stop.line}\t${pair.0}\n" } }
@@ -1066,6 +1125,10 @@ class Shell extends App {
         let data = this.record()
         data.setInt("count", this.sheets.length)
         data.setInt("current", this.current)
+        data.setString("where", this.pane.where)
+        data.setBool("played", this.pane.known)
+        data.setInt("size", this.pane.format)
+        data.setFloat("share", this.pane.share)
         data.setString("stops", stops)
         for i in 0..this.sheets.length {
             let sheet = this.sheets[i]
@@ -1090,6 +1153,10 @@ class Shell extends App {
         let data = this.record()
         _ = data.load()
         let wanted = data.getInt("current", 0)
+        this.pane.where = data.getString("where", "tab")
+        this.pane.known = data.getBool("played", false)
+        this.pane.format = int(clamp(data.getInt("size", 0), 0, play.sizes().length - 1))
+        this.pane.share = clamp(data.getFloat("share", 0.5), 0.2, 0.8)
         var current = 0
         for line in strings.split(data.getString("stops", ""), "\n") {
             let words = strings.split(line, "\t")
@@ -1171,11 +1238,11 @@ class Shell extends App {
         this.wire()
 
         let controls: [ui.Control] = [this.area, this.stage, this.inspector, this.inspectorEdge, this.trail, this.tabs, this.bar, this.panelEdge, this.pages, this.notes, this.output, this.results, this.calls, this.values, this.callsEdge,
-            this.wanted, this.shut, this.tree, this.add, this.sideEdge, this.menu, this.finder, this.play, this.bug, this.onward, this.over, this.into, this.out, this.stop, this.panelTool,
+            this.wanted, this.shut, this.tree, this.add, this.sideEdge, this.menu, this.finder, this.play, this.modeTool, this.bug, this.onward, this.over, this.into, this.out, this.stop, this.panelTool,
             this.more, this.palette, this.options, this.ask]
         for control in controls {
             // Popups lie above everything.
-            if control == this.wanted { for other in this.studio.controls() { this.root.add(other) } }
+            if control == this.wanted { for other in this.studio.controls() { this.root.add(other) } for other in this.pane.controls() { this.root.add(other) } }
             this.root.add(control)
         }
         this.root.add(this.studio.picker)
@@ -1232,8 +1299,8 @@ class Shell extends App {
         }
         this.tree.picked.connect(fn(entry: parts.Entry) { this.open(entry.path); this.drawer = false })
         this.tree.asked.connect(fn(found: [parts.Entry]) { this.treeMenu(found) })
-        this.tabs.picked.connect(fn(index: Int) { this.show(index); this.focusPage() })
-        this.tabs.closed.connect(fn(index: Int) { this.close(index) })
+        this.tabs.picked.connect(fn(index: Int) { this.pick(index) })
+        this.tabs.closed.connect(fn(index: Int) { if index == this.sheets.length { this.closeGame() } else { this.close(index) } })
         this.pages.picked.connect(fn(index: Int) { this.page(index) })
         this.notes.picked.connect(fn(note: parts.Note) { this.openAt(note.path, note.line, note.from) })
         this.results.picked.connect(fn(note: parts.Note) { this.openAt(note.path, note.line, note.from) })
@@ -1244,6 +1311,25 @@ class Shell extends App {
         this.panelTool.clicked.connect(fn(on: Bool) { this.togglePanel() })
         this.finder.clicked.connect(fn(on: Bool) { this.findFile() })
         this.play.clicked.connect(fn(on: Bool) { this.start() })
+        this.modeTool.clicked.connect(fn(on: Bool) { this.modes(Vec2(this.play.x, this.play.y + this.play.height + 3), 180) })
+        this.pane.attached.connect(fn(on: Bool) { if this.pane.covers() { if this.compact() { this.sheet = false; this.drawer = false } this.focusPage() } })
+        this.pane.sized.connect(fn(box: Box) {
+            let hits: [parts.Hit] = []
+            let list = play.sizes()
+            for i in 0..list.length {
+                let name = match list[i].width > 0 { true => "${list[i].name}  ${list[i].width} × ${list[i].height}", false => list[i].name }
+                hits.push(parts.Hit(name, "", match i == this.pane.format { true => "✓", false => "" }, fn() { this.pane.use(i); this.root.focus.focus(this.pane.screen) }))
+            }
+            this.options.open(box.x, box.y + box.h + 3, hits)
+        })
+        for tool in [this.pane.hold, this.pane.once, this.pane.sound] { tool.clicked.connect(fn(on: Bool) { this.root.focus.focus(this.pane.screen) }) }
+        this.pane.again.clicked.connect(fn(on: Bool) { this.restart() })
+        this.pane.retry.clicked.connect(fn(on: Bool) { this.restart() })
+        this.pane.report.clicked.connect(fn(on: Bool) { this.page(1) })
+        this.pane.side.clicked.connect(fn(on: Bool) { this.show2(match this.pane.where { "beside" => "tab", _ => "beside" }) })
+        this.pane.apart.clicked.connect(fn(on: Bool) { this.show2("window") })
+        this.pane.whole.clicked.connect(fn(on: Bool) { this.fill(true) })
+        this.pane.shut.clicked.connect(fn(on: Bool) { this.closeGame() })
         this.stop.clicked.connect(fn(on: Bool) { this.halt() })
         this.bug.clicked.connect(fn(on: Bool) { this.start(true) })
         this.onward.clicked.connect(fn(on: Bool) { this.hold() })
@@ -1284,10 +1370,18 @@ class Shell extends App {
         })
         this.runner.lines.connect(fn(line: (String, Bool)) {
             let c = this.look.colors
+            if this.fault == "" && strings.contains(line.0, "error:") { this.fault = strings.trim(line.0) }
+            this.wordy = true
             this.output.write(line.0, match strings.contains(line.0, "error:") { true => c.error, false => match line.1 { true => c.warning, false => c.text } })
         })
         this.runner.ended.connect(fn(status: Int) {
             this.session.end()
+            let playing = this.pane.live()
+            let filled = this.pane.filling
+            this.pane.end(status, this.fault)
+            if filled { this.fill(false) }
+            if !playing { this.pane.close(); this.page(1) }
+            if playing || this.pane.screen.focused { this.focusPage() }
             this.output.write("Ended with status ${status}", match status { 0 => this.look.colors.good, _ => this.look.colors.error })
         })
     }
@@ -1334,6 +1428,8 @@ class Shell extends App {
         this.bug.enabled = this.project != ""
         let other = this.bug.wide(button)
         if this.bug.visible { right -= other; this.bug.place(right, line, other, button) }
+        this.modeTool.visible = !debugging && !compact && !system.mobile() && this.project != ""
+        if this.modeTool.visible { right -= 20; this.modeTool.place(right, line, 20, button) }
         let wide = this.play.wide(button)
         right -= wide
         this.play.place(right, line, wide, button)
@@ -1352,7 +1448,7 @@ class Shell extends App {
             this.add.place(left + wide - 34, top + 2, 28, 28)
             if !compact { left += wide; this.sideEdge.place(left - 3, top, 7, bottom - top); left += 1 }
         }
-        let width = safe.x + safe.w - left
+        var width = safe.x + safe.w - left
         var low = bottom
         let panel = match compact { true => this.sheet, false => this.panelShown }
         let tall = match compact { true => floor(safe.h * 0.45), false => this.panelHeight }
@@ -1383,18 +1479,29 @@ class Shell extends App {
             this.results.place(left, low + titles + 40, width, tall - titles - 40)
         }
         let tab = match compact { true => 40.0, false => 34.0 }
+        if compact && this.pane.where == "beside" { this.pane.where = "tab" }
+        let own = floor(width * this.pane.share)
+        let covered = this.pane.covers()
+        this.pane.stopped = this.session.paused
+        if this.pane.filling { this.pane.place(Box(0, 0, canvasWidth(), canvasHeight()), tab, compact) }
+        else if this.pane.where == "beside" { this.pane.place(Box(left + width - own, top, own, low - top), tab, compact) }
+        else { this.pane.place(Box(left, top + tab, width, low - top - tab), match compact { true => 40.0, false => 32.0 }, compact) }
+        if this.pane.beside() { width -= own }
+        this.tabs.game = this.pane.open && this.pane.where != "beside"
+        this.tabs.playing = this.pane.live()
+        this.tabs.selected = match covered { true => this.sheets.length, false => this.current }
         this.tabs.sheets = this.sheets
         this.tabs.place(left, top, width, tab)
-        this.trail.visible = !compact && this.sheets.length > 0
+        this.trail.visible = !compact && this.sheets.length > 0 && !covered
         let path = match compact { true => 0.0, false => 26.0 }
         this.trail.place(left, top + tab, width, path)
-        let level = this.desk().length > 0
+        let level = this.desk().length > 0 && !covered
         var pictured = false
         for sheet in this.here() { pictured = sheet.image != 0 }
-        this.area.visible = this.sheets.length > 0 && !level && !pictured
+        this.area.visible = this.sheets.length > 0 && !level && !pictured && !covered
         this.area.place(left, top + tab + path, width, low - top - tab - path)
         var file = ""
-        for sheet in this.here() { file = sheet.path }
+        for sheet in this.here() { if !covered { file = sheet.path } }
         let text = this.studio.place(file, Box(left, top + tab + path, width, low - top - tab - path), compact)
         if this.paged() { this.area.visible = this.studio.modeOf(file) == "split"; this.area.place(text.x, text.y, text.w, text.h) }
         this.studio.views.place(left + width - this.studio.views.wide() - 8, top + tab + 2, this.studio.views.wide(), 22)
@@ -1410,12 +1517,24 @@ class Shell extends App {
         if !this.area.visible { this.bar.visible = false }
         let find = min(440, width - 16)
         this.bar.place(match this.paged() { true => this.area.x + this.area.width, false => left + width } - find - 12, top + tab + 4, find, this.bar.tall())
+        for tool in [this.menu, this.more, this.panelTool, this.stop] { tool.visible = !this.pane.filling }
+        this.tabs.visible = !this.pane.filling
+    }
+    private fn pick(index: Int) {
+        if index < this.sheets.length { this.show(index) } else { this.pane.front = true }
+        this.focusPage()
     }
     private fn keys() {
         if this.palette.visible || this.ask.visible || this.options.visible || this.studio.picker.visible { return }
         let shift = input.modifier("shift")
         let ctrl = (input.modifier("ctrl") || input.modifier("gui")) && !down("right alt")
         let alt = input.modifier("alt") && !down("right alt")
+        if shift && pressed("escape") && (this.pane.holds() || this.pane.filling) {
+            if this.pane.filling { this.fill(false); return }
+            if this.pane.covers() { this.root.focus.clear() } else { this.focusPage() }
+            return
+        }
+        if this.pane.holds() && !pressed("f5") { return }
         if pressed("f1") { this.findCommand(); return }
         if pressed("f2") && this.tree.focused { for entry in this.tree.now() { this.rename(entry) } }
         if pressed("delete") && this.tree.focused { for entry in this.tree.now() { this.erase(entry) } }
@@ -1444,7 +1563,7 @@ class Shell extends App {
         if pressed("s") { this.saving = match shift { true => 2, false => 1 } }
         if pressed("space") && this.area.focused { this.complete() }
         if pressed("tab") || pressed("pagedown") || pressed("pageup") { this.turn(match pressed("pageup") || pressed("tab") && shift { true => -1, false => 1 }) }
-        if pressed("f4") { this.close(this.current) }
+        if pressed("f4") { if this.pane.covers() { this.closeGame() } else { this.close(this.current) } }
         if shift {
             if pressed("p") { this.findCommand() }
             if this.project == "" { return }
@@ -1471,20 +1590,22 @@ class Shell extends App {
         if pressed("e") { this.switchView() }
         if pressed("b") { this.toggleSide() }
         if pressed("j") || pressed("`") { this.togglePanel() }
-        if pressed("w") { this.close(this.current) }
+        if pressed("w") { if this.pane.covers() { this.closeGame() } else { this.close(this.current) } }
     }
     private fn turn(step: Int) {
-        if this.sheets.length < 2 { return }
-        this.show((this.current + step + this.sheets.length) % this.sheets.length)
-        this.focusPage()
+        if this.sheets.length + match this.tabs.game { true => 1, false => 0 } < 2 { return }
+        let count = this.sheets.length + match this.tabs.game { true => 1, false => 0 }
+        this.pick((this.tabs.selected + step + count) % count)
     }
     // The system keeps the last shape, so it only hears about changes.
     private fn point() {
         var next = "default"
-        if this.palette.visible || this.ask.visible || this.options.visible {
+        let free = !this.palette.visible && !this.ask.visible && !this.options.visible && !this.studio.picker.visible
+        if free && this.pane.points() { this.pane.cursor(); this.shape = ""; return }
+        if !free {
             for field in [this.palette.field, this.ask.field] { if field.visible && field.hovered { next = "text" } }
         } else if this.paged() && !this.area.writes() && this.studio.shape() != "default" { next = this.studio.shape() }
-        else if this.sideEdge.used() || this.inspectorEdge.used() || this.callsEdge.used() { next = "resize-x" }
+        else if this.sideEdge.used() || this.inspectorEdge.used() || this.callsEdge.used() || this.pane.edge.used() { next = "resize-x" }
         else if this.panelEdge.used() { next = "resize-y" }
         else if this.area.visible && this.area.writes() { next = "text" }
         else { for field in [this.wanted, this.bar.words, this.bar.other, this.inspector.field] { if field.visible && field.hovered { next = "text" } } }
@@ -1497,6 +1618,8 @@ class Shell extends App {
         this.checked += dt
         this.service.poll()
         this.runner.poll()
+        // A program without a window only has its output.
+        if this.wordy && this.pane.waited() > 1 && !this.pane.open { this.wordy = false; this.page(1) }
         for sheet in this.sheets { this.settle(sheet) }
         this.showStops()
         if this.missing {
@@ -1551,6 +1674,7 @@ class Shell extends App {
         this.saving = 0
         this.keys()
         this.root.update()
+        this.pane.step(dt, !this.palette.visible && !this.ask.visible && !this.options.visible && !this.studio.picker.visible)
         // After the page took the letters of this frame.
         if this.saving == 1 { this.save() } else if this.saving == 2 { this.storeAll() }
         this.useStarts()
@@ -1566,7 +1690,7 @@ class Shell extends App {
         this.lastY = mouseY()
         if moved { this.idle = 0 }
         this.idle += dt
-        if this.idle > 1 && this.scanner.done && this.search.done {
+        if this.idle > 1 && this.pane.phase != "starting" && !this.pane.live() && this.scanner.done && this.search.done {
             display.rest(match this.runner.running() || this.service.busy() || this.stale { true => 0.03, false => 0.2 })
         }
     }
@@ -1574,6 +1698,7 @@ class Shell extends App {
         this.keep()
         this.keepPreferences()
         this.runner.stop()
+        this.pane.close()
         this.service.stop()
     }
     private fn status(y: Float, x: Float, width: Float) {
@@ -1619,6 +1744,7 @@ class Shell extends App {
         this.area.foundLength = this.bar.words.value.length
         let c = this.look.colors
         clear(c.page)
+        if this.pane.filling { this.pane.screen.drawTree(); return }
         let safe = display.safeArea()
         let compact = this.compact()
         let head = match compact { true => 44.0, false => 36.0 }
@@ -1642,8 +1768,9 @@ class Shell extends App {
             if this.wanted.value == "" { this.look.write("Search in all files", this.wanted.x + 7, this.wanted.y, 26, c.faint) }
         }
         if this.pages.visible && this.pages.selected == 3 && !this.session.paused { this.look.write(this.debugHint(), this.pages.x + 14, this.pages.y + this.pages.height + 7, this.look.row(), c.muted) }
-        if this.sheets.length == 0 { this.empty() }
-        for sheet in this.here() { if sheet.image != 0 { this.showImage(sheet.image) } }
+        this.pane.back()
+        if this.sheets.length == 0 && !this.pane.covers() { this.empty() }
+        for sheet in this.here() { if sheet.image != 0 && !this.pane.covers() { this.showImage(sheet.image) } }
         if compact && this.drawer && this.tree.visible {
             this.tree.visible = false
             this.add.visible = false
@@ -1658,7 +1785,7 @@ class Shell extends App {
             this.add.drawTree()
             for cover in this.covers() { if cover.visible { cover.drawTree() } }
         } else { this.root.draw() }
-        if !this.palette.visible && !this.options.visible && !this.ask.visible { for tool in [this.play, this.bug, this.onward, this.over, this.into, this.out, this.stop] { tool.drawHint() } this.studio.canvas.drawHint() }
+        if !this.palette.visible && !this.options.visible && !this.ask.visible { for tool in [this.play, this.bug, this.onward, this.over, this.into, this.out, this.stop] { tool.drawHint() } this.modeTool.drawHint(); this.pane.hints(); this.studio.canvas.drawHint() }
         if compact && this.messageTime > 0 {
             let text = this.look.cut(this.message, safe.w - 60)
             let wide = this.look.width(text) + 28
@@ -1711,7 +1838,7 @@ class Shell extends App {
         }
     }
     private fn useStarts() {
-        if this.sheets.length > 0 || !pressed("mouse1") || this.palette.visible || this.ask.visible || this.options.visible || this.drawer { return }
+        if this.sheets.length > 0 || this.pane.covers() || !pressed("mouse1") || this.palette.visible || this.ask.visible || this.options.visible || this.drawer { return }
         let rows = this.starts()
         for i in 0..rows.length { if this.startBox(i).contains(mouseX(), mouseY()) { let run = rows[i].run; run(); return } }
     }

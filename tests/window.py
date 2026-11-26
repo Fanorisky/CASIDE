@@ -318,7 +318,7 @@ class Demo extends App {
 }
 fn main() { run(Demo(), 64, 48, "demo", 1) }
 """)
-    w.play("f5", 400, "down", "down", "down", "down", "down", "end", "enter", "text=_%20=%20fs.writeText(%22new%22,%20%22%22)", 5, "ctrl s", 500,
+    w.play("f5", 400, "shift escape", "ctrl tab", "down", "down", "down", "down", "down", "end", "enter", "text=_%20=%20fs.writeText(%22new%22,%20%22%22)", 5, "ctrl s", 500,
            stop_at(8), 120, frames=200)
     assert Path(w.project, "new").exists() and Path(w.project, "old").exists()
     assert w.session()["line_0"] == 7 and stops(w) == [8], w.session()
@@ -552,6 +552,86 @@ def looks_like_the_game(w):
     assert len(places) == 1, places
 
 
+PLAYED = """
+import game
+import game.input as input
+import fs
+class Demo extends App {
+    fn note(line: String) { _ = fs.writeText("log", match fs.readText("log") { Ok(text) => text, Err(_) => "" } + line + "\\n") }
+    override fn init() { this.note("start ${env.args().length}") }
+    override fn resize(w: Int, h: Int) { this.note("size ${w} ${h}") }
+    override fn update(dt: Float) {
+        if pressed("mouse1") { this.note("mouse ${mouseX()} ${mouseY()}") }
+        if input.typedText() != "" { this.note("text ${input.typedText()}") }
+        if released("shift") { this.note("shift up") }
+        if pressed("f6") { this.note("f6") }
+        if pressed("q") { assert(false, "broken game") }
+    }
+    override fn draw() { clear(0x204060) }
+}
+fn main() { let config = GameConfig(320, 180, "Demo", 1); config.resizable = true; config.quitOnEscape = false; runWithConfig(Demo(), config) }
+""".replace("import fs\n", "import env\nimport fs\n", 1)
+
+
+def played(w):
+    w.environment["SDL_VIDEODRIVER"] = "dummy"
+    w.main.write_text(PLAYED)
+
+
+def log(w):
+    return Path(w.project, "log").read_text().splitlines()
+
+
+def shows_games_in_a_tab(w):
+    """The game takes all keys until Shift Esc, and those keys change no file."""
+    played(w)
+    w.play("ctrl f5", 300, "text=hi", "f6", 5, *click("mouse=349,202"), 5, "HOLD", "shift", "shift escape", 10, "text=no", "ctrl s", "ctrl tab", 5, "text=//", "ctrl s", "ctrl tab", 5, "text=me", 20, "ctrl f5", 300)
+    lines = log(w)
+    assert lines.count("start 0") == 2 and "text hi" in lines and "f6" in lines and "text me" in lines and "text no" not in lines, lines
+    assert any(line.startswith("mouse 4 22") for line in lines), lines
+    assert w.main.read_text() == "//" + PLAYED
+    session = w.session()
+    assert session["where"] == "tab" and session["played"], session
+
+
+def shows_games_beside_the_files(w):
+    played(w)
+    w.play("ctrl shift p", "text=run%20beside", 5, "enter", 5, "ctrl f5", 300, "text=//", "ctrl s", 5, *click("mouse=1300,400"), 5, "text=hi", 10)
+    lines = log(w)
+    assert "text hi" in lines and not any("//" in line for line in lines), lines
+    assert w.main.read_text() == "//" + PLAYED and w.session()["where"] == "beside"
+    assert not games(w), "a game outlives the window"
+
+
+def survives_broken_games(w):
+    played(w)
+    w.play("ctrl f5", 300, "q", 90, *click("mouse=960,522"), 300, "text=again", 10, "shift f5", 20, "text=//", "ctrl s", 5)
+    lines = log(w)
+    assert lines.count("start 0") == 2 and "text again" in lines, lines
+    assert w.main.read_text() == "//" + PLAYED
+    assert not games(w), "a game outlives the window"
+
+
+def returns_to_games(w):
+    """A breakpoint shows its line, and going on shows the game again."""
+    played(w)
+    line = PLAYED.split("\n").index('        if pressed("f6") { this.note("f6") }') + 1
+    w.play(stop_at(line), "f5", 400, "shift escape", "f5", 60, stop_at(line), "f5", 60, "text=hi", 10)
+    assert "text hi" in log(w), log(w)
+    assert w.session()["line_0"] == line - 1 and w.main.read_text() == PLAYED
+
+
+def games(w):
+    found = []
+    for process in Path("/proc").glob("[0-9]*"):
+        try:
+            if (process / "cwd").resolve() == w.project.resolve() and b"run" in (process / "cmdline").read_bytes():
+                found.append(process.name)
+        except OSError:
+            pass
+    return found
+
+
 def run(test):
     with tempfile.TemporaryDirectory() as folder:
         try:
@@ -560,7 +640,7 @@ def run(test):
             return f"{test.__name__}:{error.__traceback__.tb_next.tb_lineno}: {error!r}"[:600]
 
 
-tests = [looks_like_the_game, keeps_pages, changes_one_attribute, moves_elements, adds_elements, changes_styles, starts_pages, joins_text_and_picture, keeps_unsaved_pages, opens_broken_pages, changes_files_beside_brackets, survives_empty_lists, changes_found_text, keeps_the_palette_open, edits_lines, switches_files, goes_back, finds_again, saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
+tests = [returns_to_games, shows_games_in_a_tab, shows_games_beside_the_files, survives_broken_games, looks_like_the_game, keeps_pages, changes_one_attribute, moves_elements, adds_elements, changes_styles, starts_pages, joins_text_and_picture, keeps_unsaved_pages, opens_broken_pages, changes_files_beside_brackets, survives_empty_lists, changes_found_text, keeps_the_palette_open, edits_lines, switches_files, goes_back, finds_again, saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
          pauses_programs, debugs_new_code, stops_programs, completes, formats, jumps, paints, fills_and_undoes, places_things, moves_and_edits_things, types_fast, makes_levels, switches_to_text, keeps_unsaved_levels]
 wanted = sys.argv[2:]
 with concurrent.futures.ThreadPoolExecutor(4) as pool:

@@ -146,13 +146,18 @@ fn picture(name: String, c: look.Palette) -> Picture {
 class FileTabs extends Part {
     var sheets: [Sheet] = []
     var selected: Int = 0
+    // A running game has a tab after the files.
+    var game: Bool = false
+    var playing: Bool = false
     var picked: events.Signal<Int> = events.Signal<Int>()
     var closed: events.Signal<Int> = events.Signal<Int>()
     private var scroll: Float = 0
     private var seen: Int = -1
     constructor(style: look.Look) { super(style); this.focusable = true }
+    private fn count() -> Int { return this.sheets.length + match this.game { true => 1, false => 0 } }
+    private fn name(index: Int) -> String { return match index < this.sheets.length { true => this.sheets[index].name, false => "Game" } }
     private fn wide(index: Int) -> Float {
-        return this.look.width(this.sheets[index].name) + match this.look.touch { true => 84.0, false => 68.0 }
+        return this.look.width(this.name(index)) + match this.look.touch { true => 84.0, false => 68.0 }
     }
     private fn boxOf(index: Int) -> Box {
         var x = this.x - this.scroll
@@ -164,27 +169,28 @@ class FileTabs extends Part {
         return Box(box.x + box.w - size - 6, box.y + (box.h - size) / 2, size, size)
     }
     override fn pointerClick(x: Float, y: Float) {
-        for i in 0..this.sheets.length {
+        for i in 0..this.count() {
             let box = this.boxOf(i)
             if !box.contains(x, y) { continue }
             if this.crossOf(box).contains(x, y) { this.closed.emit(i) } else { this.picked.emit(i) }
             return
         }
     }
-    override fn adjust(step: Int) { if this.sheets.length > 0 { this.picked.emit(int(clamp(this.selected + step, 0, max(0, this.sheets.length - 1)))) } }
+    override fn adjust(step: Int) { if this.count() > 0 { this.picked.emit(int(clamp(this.selected + step, 0, this.count() - 1))) } }
     override fn update() {
-        if this.sheets.length == 0 { return }
+        if this.count() == 0 { return }
         if this.hovered { this.scroll -= (mouseWheelY() - mouseWheelX()) * 48 }
         if this.hovered && pressed("mouse2") {
-            for i in 0..this.sheets.length { if this.boxOf(i).contains(mouseX(), mouseY()) { this.closed.emit(i); return } }
+            for i in 0..this.count() { if this.boxOf(i).contains(mouseX(), mouseY()) { this.closed.emit(i); return } }
         }
+        this.selected = int(clamp(this.selected, 0, this.count() - 1))
         if this.seen != this.selected {
             this.seen = this.selected
             let box = this.boxOf(this.selected)
             let left = box.x - this.x + this.scroll
             this.scroll = clamp(this.scroll, min(left, left + box.w - this.width), left)
         }
-        let last = this.boxOf(this.sheets.length - 1)
+        let last = this.boxOf(this.count() - 1)
         this.scroll = clamp(this.scroll, 0, max(0, last.x + last.w - this.x + this.scroll - this.width))
     }
     override fn draw() {
@@ -193,8 +199,8 @@ class FileTabs extends Part {
         look.fill(this.x, this.y + this.height - 1, this.width, 1, c.line)
         gfx.push()
         gfx.clip(this.x, this.y, this.width, this.height)
-        for i in 0..this.sheets.length {
-            let sheet = this.sheets[i]
+        for i in 0..this.count() {
+            let last = i == this.sheets.length
             let box = this.boxOf(i)
             let current = i == this.selected
             let over = this.over(box)
@@ -203,17 +209,17 @@ class FileTabs extends Part {
                 look.fill(box.x, box.y, box.w, 1, c.accent)
             } else if over { look.fill(box.x, box.y, box.w, box.h - 1, c.hover) }
             look.fill(box.x + box.w - 1, box.y, 1, box.h, c.line)
-            let kind = picture(sheet.name, c)
-            look.icon(kind.icon, box.x + 12, floor(box.y + (box.h - 14) / 2), 14, kind.color)
-            this.look.write(sheet.name, box.x + 33, box.y, box.h, match current || over { true => c.text, false => c.muted })
+            let kind = picture(this.name(i), c)
+            look.icon(match last { true => "play", false => kind.icon }, box.x + 12, floor(box.y + (box.h - 14) / 2), 14, match last { true => match this.playing { true => c.good, false => c.muted }, false => kind.color })
+            this.look.write(this.name(i), box.x + 33, box.y, box.h, match current || over { true => c.text, false => c.muted })
             let cross = this.crossOf(box)
             if this.over(cross) { gfx.roundedRect(cross.x, cross.y, cross.w, cross.h, 4, gfx.Color(c.press)) }
             let middle = Vec2(cross.x + cross.w / 2 - 7, floor(cross.y + cross.h / 2 - 7))
-            if sheet.dirty() && !this.over(cross) { look.icon("dot", middle.x, middle.y, 14, c.text) }
+            if !last && this.sheets[i].dirty() && !this.over(cross) { look.icon("dot", middle.x, middle.y, 14, c.text) }
             else if current || over || this.look.touch { look.icon("close", middle.x, middle.y, 14, c.muted) }
         }
         gfx.pop()
-        if this.focused && this.sheets.length > 0 { this.ring(this.boxOf(this.selected)) }
+        if this.focused && this.count() > 0 { this.ring(this.boxOf(this.selected)) }
     }
 }
 
