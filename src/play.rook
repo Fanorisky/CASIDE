@@ -215,6 +215,7 @@ class Pane {
             if this.phase != "starting" && this.phase != "running" { return }
             host.update()
             this.since += dt
+            if this.holds() { this.told += dt }
             if this.phase == "starting" && host.image != 0 {
                 this.phase = "running"
                 this.known = true
@@ -273,7 +274,7 @@ class Pane {
         else if this.held() { this.chip("Paused") }
         if this.holds() && !this.filling {
             gfx.outline(room.x, room.y, room.w, room.h, 1, gfx.Color(c.accent), 0)
-            if this.told < 3 && !this.held() && !this.stopped { this.told += delta(); this.chip("The game has the keyboard. Shift Esc returns.") }
+            if this.told < 3 && !this.held() && !this.stopped { this.chip("The game has the keyboard. Shift Esc returns.") }
         }
     }
     private var told: Float = 0
