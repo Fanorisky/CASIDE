@@ -151,6 +151,12 @@ class FileTabs extends Part {
     var playing: Bool = false
     var picked: events.Signal<Int> = events.Signal<Int>()
     var closed: events.Signal<Int> = events.Signal<Int>()
+    var asked: events.Signal<Int> = events.Signal<Int>()
+    // From one place to another.
+    var sorted: events.Signal<(Int, Int)> = events.Signal<(Int, Int)>()
+    private var held: Int = -1
+    private var heldAt: Float = 0
+    private var pulled: Bool = false
     private var scroll: Float = 0
     private var seen: Int = -1
     constructor(style: look.Look) { super(style); this.focusable = true }
@@ -172,6 +178,7 @@ class FileTabs extends Part {
         for i in 0..this.count() {
             let box = this.boxOf(i)
             if !box.contains(x, y) { continue }
+            if this.pulled { return }
             if this.crossOf(box).contains(x, y) { this.closed.emit(i) } else { this.picked.emit(i) }
             return
         }
@@ -182,6 +189,27 @@ class FileTabs extends Part {
         if this.hovered { this.scroll -= (mouseWheelY() - mouseWheelX()) * 48 }
         if this.hovered && pressed("mouse2") {
             for i in 0..this.count() { if this.boxOf(i).contains(mouseX(), mouseY()) { this.closed.emit(i); return } }
+        }
+        if this.hovered && pressed("mouse3") { for i in 0..this.count() { if this.boxOf(i).contains(mouseX(), mouseY()) { this.asked.emit(i); return } } }
+        if this.hovered && pressed("mouse1") {
+            this.pulled = false
+            this.heldAt = mouseX()
+            for i in 0..this.sheets.length { if this.boxOf(i).contains(mouseX(), mouseY()) && !this.crossOf(this.boxOf(i)).contains(mouseX(), mouseY()) { this.held = i } }
+        }
+        if !down("mouse1") { this.held = -1 }
+        if this.held >= 0 && this.held < this.sheets.length {
+            if !this.pulled && abs(mouseX() - this.heldAt) > 8 { this.pulled = true; this.picked.emit(this.held) }
+            for next in [this.held - 1, this.held + 1] {
+                if !this.pulled || next < 0 || next >= this.sheets.length { continue }
+                let box = this.boxOf(next)
+                // The other one has moved out of the way only when the pointer stays on the same tab after that.
+                let mine = this.wide(this.held)
+                if next < this.held && mouseX() < box.x + min(box.w, mine) || next > this.held && mouseX() > box.x + box.w - min(box.w, mine) {
+                    this.sorted.emit((this.held, next))
+                    this.held = next
+                    break
+                }
+            }
         }
         this.selected = int(clamp(this.selected, 0, this.count() - 1))
         if this.seen != this.selected {
@@ -543,21 +571,37 @@ class Trail extends Part {
 // A line between two parts that the pointer can move. It is wider than it looks.
 class Edge extends Part {
     var vertical: Bool
+    // How far the pointer is from where the line should be.
     var moved: events.Signal<Float> = events.Signal<Float>()
+    var again: events.Signal<Bool> = events.Signal<Bool>()
+    // Whether what it belongs to is closed, so that only the pointer shows the line.
+    var closed: Bool = false
+    private var grip: Float = 0
     private var last: Float = 0
     private var dragging: Bool = false
+    private var clock: Float = 1
     constructor(style: look.Look, vertical: Bool) { super(style); this.vertical = vertical; this.focusable = false }
     fn used() -> Bool { return this.visible && (this.hovered || this.dragging) }
+    fn busy() -> Bool { return this.visible && this.dragging }
     override fn holdsPointer() -> Bool { return true }
+    private fn place2() -> Float { return match this.vertical { true => this.x, false => this.y } }
     override fn update() {
         let at = match this.vertical { true => mouseX(), false => mouseY() }
-        if this.hovered && pressed("mouse1") { this.dragging = true; this.last = at }
+        this.clock += delta()
+        if this.hovered && pressed("mouse1") {
+            if this.clock < 0.35 { this.clock = 1; this.dragging = false; this.again.emit(true); return }
+            this.clock = 0
+            this.dragging = true
+            this.last = at
+            this.grip = at - this.place2()
+        }
         if !down("mouse1") { this.dragging = false }
-        if this.dragging && at != this.last { this.moved.emit(at - this.last); this.last = at }
+        if this.dragging && at != this.last { this.last = at; this.moved.emit(at - this.grip - this.place2()) }
     }
     override fn draw() {
         let c = this.look.colors
         let lit = this.hovered || this.dragging
+        if this.closed && !lit { return }
         let color = match lit { true => c.accent, false => c.line }
         let size = match lit { true => 2.0, false => 1.0 }
         if this.vertical { look.fill(floor(this.x + this.width / 2), this.y, size, this.height, color) }
@@ -596,6 +640,10 @@ class Hit {
     var run: fn()
     // "file" shows the kind of the file.
     var icon: String = ""
+    var enabled: Bool = true
+    var checked: Bool = false
+    // Whether a line separates it from the one above.
+    var split: Bool = false
 }
 // A list of files or commands that gets shorter while typing.
 class Palette extends Part {
@@ -733,11 +781,19 @@ class Menu extends Part {
     private var waiting: Bool = false
     constructor(style: look.Look) { super(style); this.visible = false; this.modal = true }
     private fn row() -> Float { return match this.look.touch { true => 40.0, false => 28.0 } }
-    private fn count() -> Int { return int(min(this.items.length, max(1, floor((this.height - 16) / this.row())))) }
+    // A row with the line above it.
+    private fn tall(index: Int) -> Float { return this.row() + match index > this.first && this.items[index].split { true => 9.0, false => 0.0 } }
+    private fn count() -> Int {
+        var sum = 16.0
+        for i in this.first..this.items.length { sum += this.tall(i); if sum > this.height && i > this.first { return i - this.first } }
+        return this.items.length - this.first
+    }
+    private fn gutter() -> Float { for item in this.items { if item.checked { return 22 } } return 0 }
     private fn frame() -> Box {
         var wide = this.least
-        for item in this.items { wide = max(wide, this.look.width(item.name) + this.look.noteWidth(item.keys) + 62) }
-        let tall = this.count() * this.row() + 8
+        for item in this.items { wide = max(wide, this.look.width(item.name) + this.look.noteWidth(item.keys) + 62 + this.gutter()) }
+        var tall = 8.0
+        for i in this.first..this.first + this.count() { tall += this.tall(i) }
         return Box(clamp(this.left, this.x + 4, max(this.x + 4, this.x + this.width - wide - 4)), clamp(this.top, this.y + 4, max(this.y + 4, this.y + this.height - tall - 4)), wide, tall)
     }
     fn open(x: Float, y: Float, items: [Hit], least: Float = 150) {
@@ -747,24 +803,44 @@ class Menu extends Part {
         this.least = least
         this.first = 0
         this.index = -1
-        for i in 0..items.length { if items[i].keys == "✓" { this.index = i; this.step(0) } }
+        for i in 0..items.length { if items[i].keys == "✓" { this.index = i; this.show() } }
         this.visible = items.length > 0
         this.atX = mouseX()
         this.atY = mouseY()
         this.waiting = true
     }
-    private fn under() -> Int {
+    private fn boxOf(index: Int) -> Box {
         let box = this.frame()
-        if !Box(box.x, box.y + 4, box.w, box.h - 8).contains(mouseX(), mouseY()) { return -1 }
-        return this.first + int(floor((mouseY() - box.y - 4) / this.row()))
+        var y = box.y + 4
+        for i in this.first..index { y += this.tall(i) }
+        y += this.tall(index) - this.row()
+        return Box(box.x + 4, y, box.w - 8, this.row())
+    }
+    private fn under() -> Int {
+        for i in this.first..this.first + this.count() { if this.boxOf(i).contains(mouseX(), mouseY()) { return i } }
+        return -1
     }
     private fn take(index: Int) {
+        if index < 0 {
+            // The lines between the rows close nothing.
+            if !this.frame().contains(mouseX(), mouseY()) { this.visible = false }
+            return
+        }
+        if !this.items[index].enabled { return }
         this.visible = false
-        if index >= 0 && index < this.items.length { let run = this.items[index].run; run() }
+        let run = this.items[index].run
+        run()
+    }
+    private fn show() {
+        if this.index < this.first { this.first = this.index }
+        while this.index >= this.first + this.count() { this.first += 1 }
     }
     private fn step(by: Int) {
-        this.index = match this.index < 0 { true => match by > 0 { true => 0, false => this.items.length - 1 }, false => (this.index + by + this.items.length) % this.items.length }
-        this.first = int(clamp(this.first, this.index - this.count() + 1, this.index))
+        var next = match this.index < 0 && by < 0 { true => 0, false => this.index }
+        for i in 0..this.items.length {
+            next = (next + by + this.items.length) % this.items.length
+            if this.items[next].enabled { this.index = next; this.show(); return }
+        }
     }
     override fn update() {
         if pressed("escape") { this.visible = false; return }
@@ -774,11 +850,17 @@ class Menu extends Part {
         for letter in strings.chars(strings.lower(input.typedText())) {
             for i in 1..this.items.length + 1 {
                 let next = (this.index + i) % this.items.length
-                if strings.startsWith(strings.lower(this.items[next].name), letter) { this.index = next; this.step(0); break }
+                if this.items[next].enabled && strings.startsWith(strings.lower(this.items[next].name), letter) { this.index = next; this.show(); break }
             }
         }
-        this.first = int(clamp(this.first - floor(mouseWheelY() * 3), 0, this.items.length - this.count()))
-        if (mouseX() != this.atX || mouseY() != this.atY) && this.under() >= 0 { this.index = this.under() }
+        for i in 0..int(abs(mouseWheelY()) * 3) {
+            if mouseWheelY() > 0 { this.first = int(max(0, this.first - 1)) }
+            else if this.first + this.count() < this.items.length { this.first += 1 }
+        }
+        if mouseX() != this.atX || mouseY() != this.atY {
+            let over = this.under()
+            if over >= 0 { this.index = match this.items[over].enabled { true => over, false => -1 } }
+        }
         this.atX = mouseX()
         this.atY = mouseY()
         // The press that opened it does not choose.
@@ -789,11 +871,14 @@ class Menu extends Part {
         let c = this.look.colors
         let box = this.frame()
         above(box, c)
+        let gutter = this.gutter()
         for i in this.first..this.first + this.count() {
-            let area = Box(box.x + 4, box.y + 4 + (i - this.first) * this.row(), box.w - 8, this.row())
-            if i == this.index { gfx.roundedRect(area.x, area.y, area.w, area.h, 4, gfx.Color(c.press)) }
+            let area = this.boxOf(i)
             let item = this.items[i]
-            this.look.write(item.name, area.x + 10, area.y, area.h, c.text)
+            if item.split && i > this.first { look.fill(box.x + 10, area.y - 5, box.w - 20, 1, c.line) }
+            if i == this.index { gfx.roundedRect(area.x, area.y, area.w, area.h, 4, gfx.Color(c.press)) }
+            if item.checked { look.icon("check", area.x + 8, area.y + (area.h - 14) / 2, 14, c.accent) }
+            this.look.write(item.name, area.x + 10 + gutter, area.y, area.h, match item.enabled { true => c.text, false => c.faint })
             if item.keys == "✓" { look.icon("check", area.x + area.w - 24, area.y + (area.h - 14) / 2, 14, c.accent); continue }
             this.look.note(item.keys, area.x + area.w - 10 - this.look.noteWidth(item.keys), area.y, area.h, c.faint)
         }

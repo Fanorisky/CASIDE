@@ -1,0 +1,74 @@
+// The row of menus at the top. Its lists open in the menu of the window.
+namespace menus
+import game
+import game.events as events
+import game.graphics as gfx
+import look
+import parts
+import strings
+
+class Group {
+    var name: String
+    var hits: [parts.Hit]
+}
+
+class MenuBar extends parts.Part {
+    var names: [String] = []
+    // The one whose list is open, or -1.
+    var current: Int = -1
+    var opened: events.Signal<Int> = events.Signal<Int>()
+    private var lone: Bool = false
+    private var lastX: Float = -1
+    constructor(style: look.Look, names: [String]) { super(style); this.names = names; this.focusable = false }
+    private fn room(index: Int) -> Float { return this.look.width(this.names[index]) + 18 }
+    fn wide() -> Float { var sum = 0.0; for i in 0..this.names.length { sum += this.room(i) } return sum }
+    fn boxOf(index: Int) -> Box {
+        var x = this.x
+        for i in 0..index { x += this.room(i) }
+        return Box(x, this.y, this.room(index), this.height)
+    }
+    private fn under() -> Int {
+        for i in 0..this.names.length { if this.boxOf(i).contains(mouseX(), mouseY()) { return i } }
+        return -1
+    }
+    fn open(index: Int) { this.current = index; this.lastX = mouseX(); this.opened.emit(index) }
+    override fn update() {
+        if this.hovered && pressed("mouse1") && this.under() >= 0 { this.open(this.under()) }
+    }
+    // Called once in each step, also while the list lies above everything.
+    fn follow(list: parts.Menu, listening: Bool) {
+        if !list.visible { this.current = -1 }
+        if this.current < 0 {
+            if !this.visible || !listening { this.lone = false; return }
+            // Alt alone, without a shortcut or a click in between.
+            if pressed("alt") { this.lone = true }
+            if this.lone && this.others() { this.lone = false }
+            if released("alt") && this.lone { this.lone = false; this.open(0) }
+            return
+        }
+        this.lone = false
+        let count = this.names.length
+        if pressed("left") { this.open((this.current + count - 1) % count) }
+        else if pressed("right") { this.open((this.current + 1) % count) }
+        else if mouseX() != this.lastX {
+            this.lastX = mouseX()
+            let index = this.under()
+            if index >= 0 && index != this.current { this.open(index) }
+        }
+    }
+    private fn others() -> Bool {
+        for key in ["tab", "shift", "ctrl", "left", "right", "up", "down", "mouse1", "mouse2", "mouse3", "escape", "enter"] { if pressed(key) { return true } }
+        for letter in strings.chars("abcdefghijklmnopqrstuvwxyz") { if pressed(letter) { return true } }
+        for number in 0..10 { if pressed("${number}") { return true } }
+        return castrelUnfocused() || mouseWheelY() != 0
+    }
+    override fn draw() {
+        let c = this.look.colors
+        for i in 0..this.names.length {
+            let box = this.boxOf(i)
+            let lit = i == this.current
+            if lit || this.over(box) { gfx.roundedRect(box.x + 1, box.y + 4, box.w - 2, box.h - 8, 4, gfx.Color(match lit { true => c.press, false => c.hover })) }
+            this.look.write(this.names[i], box.x + 9, box.y, box.h, match lit { true => c.text, false => c.muted })
+        }
+    }
+}

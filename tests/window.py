@@ -44,7 +44,7 @@ class Window:
         replay = self.data.parent / "keys.input"
         replay.write_text("\n".join(lines) + "\n")
         done = subprocess.run([rook, "run", repo, "--headless", "--renderer", renderer, *extra, "--frames", str(at + frames),
-                               "--input", replay, "--", self.project], env=self.environment, capture_output=True, text=True, timeout=100)
+                               "--input", replay, *(["--", self.project] if self.project else [])], env=self.environment, capture_output=True, text=True, timeout=100)
         assert done.returncode == 0, done.stderr
         return done
 
@@ -324,14 +324,19 @@ fn main() { run(Demo(), 64, 48, "demo", 1) }
     assert w.session()["line_0"] == 7 and stops(w) == [8], w.session()
 
 
+def menu(x, y):
+    """Opens a menu and chooses the row there."""
+    return [f"mouse={x},18", f"mouse={x},18 mouse1", 2, f"mouse={x + 20},{y}", f"mouse={x + 20},{y} mouse1", 2]
+
+
 def keeps_the_palette_open(w):
-    """A quick click on the three dots, and one on a command."""
-    w.play("mouse=1786,18", "mouse=1786,18 mouse1", 20, "text=new%20file", "enter", 3, "ctrl a", "text=dots.rook", "enter", 5)
+    """A quick click on the command that opens the list, and one on a command."""
+    w.play(*menu(185, 53), 20, "text=new%20file", "enter", 3, "ctrl a", "text=dots.rook", "enter", 5)
     assert Path(w.project, "dots.rook").exists()
-    w.play("mouse=1786,18", "mouse=1786,18 mouse1", 20, "text=new%20file", "mouse=800,60", "mouse=800,60 mouse1", 3, "ctrl a", "text=two.rook", "enter", 5)
+    w.play(*menu(185, 53), 20, "text=new%20file", "mouse=800,60", "mouse=800,60 mouse1", 3, "ctrl a", "text=two.rook", "enter", 5)
     assert Path(w.project, "two.rook").exists()
     # A click elsewhere closes it, and the letters go to the page.
-    w.play("mouse=1786,18", "mouse=1786,18 mouse1", 20, "mouse=300,600", "mouse=300,600 mouse1", 5, "text=//", "ctrl s")
+    w.play(*menu(185, 53), 20, "mouse=300,600", "mouse=300,600 mouse1", 5, "text=//", "ctrl s")
     assert any("//" in file.read_text() for file in w.project.rglob("*.rook"))
 
 
@@ -679,6 +684,63 @@ def completes_shaders(w):
     assert "return 1 + tools.half(1) }" in text, text
 
 
+def runs_menus(w):
+    other = w.project / "src/other.rook"
+    other.write_text("a\n")
+    # From the mouse, over a second title, and from the keyboard.
+    w.play(*menu(28, 53), "ctrl a", "text=src/by_mouse.rook", "enter", 5)
+    assert (w.project / "src/by_mouse.rook").exists()
+    w.play("mouse=68,18", "mouse=68,18 mouse1", 2, "mouse=30,18", 2, "mouse=60,81", "mouse=60,81 mouse1", 2, "ctrl a", "text=src/folder", "enter", 5)
+    assert (w.project / "src/folder").is_dir()
+    w.play("alt", 2, "right", "left", "down", "enter", 2, "ctrl a", "text=src/by_key.rook", "enter", 5)
+    assert (w.project / "src/by_key.rook").exists()
+    w.play("alt f", 2, "escape", "text=x", "ctrl s", frames=10)
+    # Without a file to work on, the commands do nothing.
+    before = w.main.read_text()
+    w.play("ctrl w", 3, "ctrl w", 3, "ctrl w", 3, *menu(68, 118), "text=y", "ctrl s")
+    assert w.main.read_text() == before
+
+
+def preferences(w):
+    return json.loads(next(w.data.rglob("preferences*")).read_text())
+
+
+def closes_the_side(w):
+    pull = lambda *points: [f"mouse={points[0]},400", "HOLD", *[f"mouse={x},400 mouse1" for x in points], f"mouse={points[-1]},400"]
+    w.play(*pull(249, 200, 120, 60, 4))
+    assert not preferences(w)["sideShown"]
+    w.play(*pull(2, 40, 200, 320))
+    assert preferences(w)["sideShown"] and abs(preferences(w)["side"] - 320) < 4, preferences(w)
+    # Too far and back again, the line stays under the pointer.
+    w.play(*pull(320, 100, 30, 100, 300))
+    assert preferences(w)["sideShown"] and abs(preferences(w)["side"] - 300) < 4, preferences(w)
+
+
+def returns_to_the_start(w):
+    draft = "// not saved yet\n"
+    w.play("text=" + draft.strip().replace(" ", "%20"), "enter", 3, *menu(28, 388), 5, "ctrl n", "ctrl s", "f5", "ctrl j", "ctrl b", "text=x", 20)
+    assert w.main.read_text() == MAIN and preferences(w)["open"] == ""
+    assert w.session()["text_0"] == draft + MAIN
+    # The next window begins there, and the project in the list brings the text back.
+    before, w.project = w.project, ""
+    w.play(5, "mouse=850,268", "mouse=850,268 mouse1", 10, "ctrl s")
+    w.project = before
+    assert w.main.read_text() == draft + MAIN, w.main.read_text()
+    w.play(*menu(28, 388), 3, "mouse=1297,268", "mouse=1297,268 mouse1", 3)
+    assert preferences(w)["recent"] == ""
+
+
+def sorts_tabs(w):
+    for name in ["b.rook", "c.rook"]:
+        (w.project / "src" / name).write_text("a\n")
+        w.play("ctrl p", "text=" + name, "enter", 5)
+    pull = [f"mouse={x},52 mouse1" for x in (300, 330, 420, 500, 560)]
+    w.play("mouse=300,52", "HOLD", *pull, "mouse=560,52", 3)
+    session = w.session()
+    names = [Path(session[f"path_{i}"]).name for i in range(3)]
+    assert names == ["b.rook", "c.rook", "main.rook"] and session["current"] == 2, (names, session["current"])
+
+
 def games(w):
     found = []
     for process in Path("/proc").glob("[0-9]*"):
@@ -698,7 +760,7 @@ def run(test):
             return f"{test.__name__}:{error.__traceback__.tb_next.tb_lineno}: {error!r}"[:600]
 
 
-tests = [returns_to_games, shows_games_in_a_tab, shows_games_beside_the_files, survives_broken_games, looks_like_the_game, keeps_pages, changes_one_attribute, moves_elements, adds_elements, changes_styles, starts_pages, joins_text_and_picture, keeps_unsaved_pages, opens_broken_pages, changes_files_beside_brackets, survives_empty_lists, changes_found_text, keeps_the_palette_open, edits_lines, switches_files, goes_back, finds_again, saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
+tests = [runs_menus, closes_the_side, returns_to_the_start, sorts_tabs, returns_to_games, shows_games_in_a_tab, shows_games_beside_the_files, survives_broken_games, looks_like_the_game, keeps_pages, changes_one_attribute, moves_elements, adds_elements, changes_styles, starts_pages, joins_text_and_picture, keeps_unsaved_pages, opens_broken_pages, changes_files_beside_brackets, survives_empty_lists, changes_found_text, keeps_the_palette_open, edits_lines, switches_files, goes_back, finds_again, saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
          pauses_programs, debugs_new_code, stops_programs, completes, marks_shaders, marks_tables, marks_pages, copies_from_broken_pages, finds_templates, completes_shaders, formats, jumps, paints, fills_and_undoes, places_things, moves_and_edits_things, types_fast, makes_levels, switches_to_text, keeps_unsaved_levels]
 wanted = sys.argv[2:]
 with concurrent.futures.ThreadPoolExecutor(4) as pool:

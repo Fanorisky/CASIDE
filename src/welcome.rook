@@ -1,0 +1,104 @@
+// What the window shows without a project.
+namespace welcome
+import game
+import game.events as events
+import game.graphics as gfx
+import game.text as fonts
+import look
+import parts
+import path
+import strings
+
+class Place {
+    var folder: String
+    var there: Bool
+}
+
+class Welcome extends parts.Part {
+    var title: [fonts.Font] = []
+    var actions: [parts.Hit] = []
+    var places: [Place] = []
+    // Where projects usually lie. It is written as ~ in the list.
+    var home: String = ""
+    var picked: events.Signal<String> = events.Signal<String>()
+    var dropped: events.Signal<String> = events.Signal<String>()
+    private var current: Int = 0
+    private var top: Int = 0
+    constructor(style: look.Look) { super(style); this.focusable = true }
+    private fn row() -> Float { return match this.look.touch { true => 46.0, false => 40.0 } }
+    private fn line() -> Float { return match this.look.touch { true => 42.0, false => 32.0 } }
+    private fn slim() -> Bool { return this.width < 720 }
+    private fn wide() -> Float { return floor(min(this.width - 40, match this.slim() { true => 460.0, false => 820.0 })) }
+    private fn left() -> Float { return floor(this.x + (this.width - this.wide()) / 2) }
+    private fn head() -> Float { return floor(this.y + match this.height < 480 { true => 14.0, false => min(130, this.height * 0.16) }) }
+    private fn actionOf(index: Int) -> Box {
+        return Box(this.left(), this.head() + 84 + index * this.line(), match this.slim() { true => this.wide(), false => 270.0 }, this.line())
+    }
+    private fn listTop() -> Float { return match this.slim() { true => this.head() + 84 + this.actions.length * this.line() + 40, false => this.head() + 84 } }
+    private fn count() -> Int { return int(clamp(floor((this.y + this.height - 16 - this.listTop()) / this.row()), 1, max(1, this.places.length))) }
+    private fn placeOf(index: Int) -> Box {
+        let left = match this.slim() { true => this.left(), false => this.left() + 320 }
+        return Box(left, this.listTop() + (index - this.top) * this.row(), this.left() + this.wide() - left, this.row())
+    }
+    private fn crossOf(box: Box) -> Box { return Box(box.x + box.w - 32, box.y + (box.h - 24) / 2, 24, 24) }
+    private fn seen(index: Int) -> Bool { return index >= this.top && index < this.top + this.count() && index < this.places.length }
+    private fn use(index: Int) {
+        if index < this.actions.length { let run = this.actions[index].run; run() }
+        else if index - this.actions.length < this.places.length { this.picked.emit(this.places[index - this.actions.length].folder) }
+    }
+    override fn activate() { this.use(this.current) }
+    override fn pointerClick(x: Float, y: Float) {
+        for i in 0..this.actions.length { if this.actionOf(i).contains(x, y) { this.current = i; this.use(i); return } }
+        for i in 0..this.places.length {
+            if !this.seen(i) || !this.placeOf(i).contains(x, y) { continue }
+            if this.crossOf(this.placeOf(i)).contains(x, y) { this.dropped.emit(this.places[i].folder) } else { this.use(this.actions.length + i) }
+            return
+        }
+    }
+    override fn navigate(step: Int) -> Bool {
+        this.current = int(clamp(this.current + step, 0, this.actions.length + this.places.length - 1))
+        let place = this.current - this.actions.length
+        if place >= 0 { this.top = int(clamp(this.top, place - this.count() + 1, place)) }
+        return true
+    }
+    override fn update() {
+        this.current = int(clamp(this.current, 0, this.actions.length + this.places.length - 1))
+        if this.hovered { this.top -= int(mouseWheelY()) }
+        this.top = int(clamp(this.top, 0, max(0, this.places.length - this.count())))
+        if this.focused && pressed("delete") && this.current >= this.actions.length { this.dropped.emit(this.places[this.current - this.actions.length].folder) }
+    }
+    override fn draw() {
+        let c = this.look.colors
+        let left = this.left()
+        for font in this.title { font.draw("CASIDE", left, this.head(), gfx.Color(c.text)) }
+        this.look.note("Start", left, this.head() + 56, 24, c.faint)
+        for i in 0..this.actions.length {
+            let box = this.actionOf(i)
+            let lit = this.over(box)
+            if lit { gfx.roundedRect(box.x - 8, box.y, box.w + 8, box.h, 4, gfx.Color(c.hover)) }
+            look.icon(this.actions[i].icon, box.x, floor(box.y + (box.h - 16) / 2), 16, c.accent)
+            this.look.write(this.actions[i].name, box.x + 26, box.y, box.h, c.text)
+            this.look.note(this.actions[i].keys, box.x + box.w - 8 - this.look.noteWidth(this.actions[i].keys), box.y, box.h, c.faint)
+            if this.focused && this.current == i { this.ring(Box(box.x - 8, box.y, box.w + 8, box.h)) }
+        }
+        let side = this.placeOf(this.top)
+        this.look.note("Recent", side.x, side.y - 28, 24, c.faint)
+        if this.places.length == 0 { this.look.write("Projects that you open appear here", side.x, side.y, this.line(), c.muted) }
+        for i in this.top..int(min(this.places.length, this.top + this.count())) {
+            let box = this.placeOf(i)
+            let place = this.places[i]
+            let lit = this.over(box)
+            if lit { gfx.roundedRect(box.x - 8, box.y, box.w + 8, box.h, 4, gfx.Color(c.hover)) }
+            var where = path.parent(place.folder)
+            if this.home != "" && (where == this.home || strings.startsWith(where, this.home + "/")) { where = "~" + substring(where, this.home.length, where.length - this.home.length) }
+            this.look.write(this.look.cut(path.name(place.folder), box.w - 50), box.x, box.y + 3, floor(box.h / 2), match place.there { true => c.text, false => c.faint })
+            this.look.note(this.look.cutNote(match place.there { true => where, false => "Not found: ${where}" }, box.w - 50), box.x, box.y + floor(box.h / 2), floor(box.h / 2) - 3, match place.there { true => c.muted, false => c.faint })
+            if lit || this.look.touch {
+                let cross = this.crossOf(box)
+                if this.over(cross) { gfx.roundedRect(cross.x, cross.y, cross.w, cross.h, 4, gfx.Color(c.press)) }
+                look.icon("close", cross.x + 5, cross.y + 5, 14, c.muted)
+            }
+            if this.focused && this.current == this.actions.length + i { this.ring(Box(box.x - 8, box.y, box.w + 8, box.h)) }
+        }
+    }
+}

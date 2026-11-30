@@ -70,6 +70,9 @@ class Pane {
     private var counted: Int = 0
     private var clock: Float = 0
     private var rate: Int = 0
+    // Pictures of the last moment that were not ready in time.
+    private var late: Int = 0
+    private var missed: Int = 0
     private var since: Float = 0
 
     constructor(style: look.Look) {
@@ -119,6 +122,8 @@ class Pane {
         this.phase = "starting"
         this.since = 0
         this.counted = 0
+        this.missed = 0
+        this.late = 0
         this.rate = 0
         this.own = (0, 0)
         for host in this.hosts { host.mute(this.muted) }
@@ -225,7 +230,7 @@ class Pane {
                 this.attached.emit(true)
             }
             this.clock += dt
-            if this.clock >= 0.5 { this.rate = int(floor((host.frames() - this.counted) / this.clock + 0.5)); this.counted = host.frames(); this.clock = 0 }
+            if this.clock >= 0.5 { this.rate = int(floor((host.shown() - this.counted) / this.clock + 0.5)); this.late = host.repeated() - this.missed; this.counted = host.shown(); this.missed = host.repeated(); this.clock = 0 }
             let corner = this.corner(host)
             let sharp = gfx.sharpness()
             let kept = match input.modifier("shift") { true => ["f5", "escape"], false => ["f5"] }
@@ -246,10 +251,10 @@ class Pane {
         let right = this.sound.x - 10
         for host in this.hosts {
             if !this.live() || host.width() == 0 { continue }
-            let speed = match host.paused || this.stopped { true => "", false => "${this.rate} fps" }
+            let speed = match host.paused || this.stopped { true => "", false => "${this.rate} fps" + match this.late > 1 { true => "   ${this.late} late", false => "" } }
             for text in ["${host.width()} × ${host.height()}   ${speed}", speed] {
                 if this.look.noteWidth(text) > right - left { continue }
-                this.look.note(text, right - this.look.noteWidth(text), this.bar.y, this.bar.h, c.muted)
+                this.look.note(text, right - this.look.noteWidth(text), this.bar.y, this.bar.h, match this.late > 1 && speed != "" { true => c.warning, false => c.muted })
                 break
             }
         }

@@ -22,6 +22,7 @@ import hints
 import inspector
 import level
 import look
+import menus
 import parts
 import path
 import play
@@ -31,6 +32,7 @@ import stage
 import studio
 import strings
 import time
+import welcome
 
 class Shell extends App {
     private var root: ui.Root = ui.Root()
@@ -133,6 +135,15 @@ class Shell extends App {
     private var wordy: Bool = false
     private var returning: Bool = false
     private var shut: parts.Tool
+    private var titles: menus.MenuBar
+    private var welcome: welcome.Welcome
+    // Parts of the status line that react to a click.
+    private var zones: [(Box, fn())] = []
+    private var title: String = ""
+    // Where the header is free.
+    private var starting: Float = 0
+    private var ending: Float = 0
+    private var inspectorShown: Bool = true
 
     constructor(style: look.Look, project: String) {
         super()
@@ -182,6 +193,13 @@ class Shell extends App {
         this.panelTool = parts.Tool(style, "bottom panel")
         this.add = parts.Tool(style, "plus")
         this.shut = parts.Tool(style, "close")
+        this.menu.hint = "Files (Ctrl B)"
+        this.panelTool.hint = "Problems, output and debugger (Ctrl J)"
+        this.more.hint = "Menu"
+        this.shut.hint = "Close the panel"
+        this.add.hint = "New file or folder"
+        this.titles = menus.MenuBar(style, ["File", "Edit", "Selection", "View", "Go", "Run", "Help"])
+        this.welcome = welcome.Welcome(style)
     }
     private fn tool() -> String { return match setting("CASIDE_ROOK") { "" => "rook", _ => setting("CASIDE_ROOK") } }
     private fn say(text: String, bad: Bool = false) { this.message = strings.replace(text, "\n", " "); this.messageBad = bad; this.messageTime = 5 }
@@ -250,18 +268,18 @@ class Shell extends App {
         _ = fs.createDirs(folder)
         return folder
     }
-    private fn openProject(folder: String) {
-        if !disk.isFolder(folder) { this.say("The folder ${folder} does not exist", true); return }
+    // Ends everything that belongs to the project. Text that is not saved comes back with it.
+    private fn leave() {
         this.keep()
         this.runner.stop()
+        if this.pane.filling { this.fill(false) }
         this.pane.close()
         this.session.end()
         this.session.stops.clear()
-        this.project = folder
+        this.project = ""
         this.sheets = []
         this.loose = []
         this.studio.clear()
-        this.studio.project = folder
         this.current = 0
         this.back.clear()
         this.ahead.clear()
@@ -269,20 +287,50 @@ class Shell extends App {
         this.problems.clear()
         this.files = []
         this.known = []
+        this.notes.notes = []
+        this.results.notes = []
+        this.output.wipe()
+        this.bar.visible = false
+        this.drawer = false
+        this.sheet = false
+        this.kept = ""
+        this.scanner = disk.Scanner("")
+        this.search = disk.Search("", [])
+        this.service.stop()
+        this.service.forget()
+    }
+    private fn closeProject() {
+        if this.project == "" { return }
+        this.leave()
+        this.greet()
+        this.keepPreferences()
+    }
+    // Shows the start page with what is there now.
+    private fn greet() {
+        this.welcome.places = []
+        for folder in this.recent { this.welcome.places.push(welcome.Place(folder, disk.isFolder(folder))) }
+        this.root.focus.focus(this.welcome)
+    }
+    private fn forget(folder: String) {
+        this.recent = collections.filter(this.recent, fn(item: String) -> Bool { return item != folder })
+        this.greet()
+        this.keepPreferences()
+    }
+    private fn openProject(folder: String) {
+        if !disk.isFolder(folder) { this.say("The folder ${folder} does not exist", true); return }
+        this.leave()
+        this.project = folder
+        this.studio.project = folder
         this.tree.entries = this.read(folder)
         for entry in this.tree.entries { if entry.name == "src" { this.tree.toggle(entry) } }
         this.tree.chosen = ""
         this.tree.refresh()
         this.notes.root = folder
         this.results.root = folder
-        this.results.notes = []
-        this.output.wipe()
         this.scanner = disk.Scanner(folder)
         let others = collections.filter(this.recent, fn(item: String) -> Bool { return item != folder })
         this.recent = [folder]
         for item in others { if this.recent.length < 12 { this.recent.push(item) } }
-        this.service.stop()
-        this.service.forget()
         if !system.mobile() { this.service.start(this.tool(), folder) }
         this.restore()
         this.collectNotes()
@@ -1120,82 +1168,159 @@ class Shell extends App {
         this.wanted.selectAll()
     }
     private fn look3() { this.search = disk.Search(this.wanted.value, this.files); this.results.notes = [] }
-    private fn commands() -> [parts.Hit] {
-        return [
-            parts.Hit("Debug the project", "", "F5", fn() { this.start(true) }),
-            parts.Hit("Run without the debugger", "", "Ctrl F5", fn() { this.start() }),
-            parts.Hit("Start again", "", "Ctrl Shift F5", fn() { this.restart() }),
-            parts.Hit("Stop the program", "", "Shift F5", fn() { this.halt() }),
-            parts.Hit("Run in a tab", "", "", fn() { this.show2("tab") }),
-            parts.Hit("Run beside the files", "", "", fn() { this.show2("beside") }),
-            parts.Hit("Run in its own window", "", "", fn() { this.show2("window") }),
-            parts.Hit("Pause or continue the program", "", "F6", fn() { this.hold() }),
-            parts.Hit("Set or remove a breakpoint", "", "F9", fn() { this.toggleStop(this.area.document.caret.line) }),
-            parts.Hit("Remove all breakpoints", "", "", fn() { this.clearStops() }),
-            parts.Hit("Next line", "", "F10", fn() { this.step("n") }),
-            parts.Hit("Into the function", "", "F11", fn() { this.step("s") }),
-            parts.Hit("Out of the function", "", "Shift F11", fn() { this.step("o") }),
-            parts.Hit("Show the debugger", "", "Ctrl Shift Y", fn() { this.page(3) }),
-            parts.Hit("Undo", "", "Ctrl Z", fn() { this.edit(fn() { _ = this.area.document.undo() }) }),
-            parts.Hit("Redo", "", "Ctrl Y", fn() { this.edit(fn() { _ = this.area.document.redo() }) }),
-            parts.Hit("Turn lines into comments and back", "", "Ctrl /", fn() { this.edit(fn() { this.area.toggleComment() }) }),
-            parts.Hit("Move lines up", "", "Alt Up", fn() { this.edit(fn() { this.area.moveLines(-1) }) }),
-            parts.Hit("Move lines down", "", "Alt Down", fn() { this.edit(fn() { this.area.moveLines(1) }) }),
-            parts.Hit("Copy lines up", "", "Shift Alt Up", fn() { this.edit(fn() { this.area.copyLines(-1) }) }),
-            parts.Hit("Copy lines down", "", "Shift Alt Down", fn() { this.edit(fn() { this.area.copyLines(1) }) }),
-            parts.Hit("Delete lines", "", "Ctrl Shift K", fn() { this.edit(fn() { this.area.deleteLines() }) }),
-            parts.Hit("New line below", "", "Ctrl Enter", fn() { this.edit(fn() { this.area.openLine(1) }) }),
-            parts.Hit("New line above", "", "Ctrl Shift Enter", fn() { this.edit(fn() { this.area.openLine(-1) }) }),
-            parts.Hit("Indent lines", "", "Ctrl ]", fn() { this.edit(fn() { this.area.indentLines(1) }) }),
-            parts.Hit("Outdent lines", "", "Ctrl [", fn() { this.edit(fn() { this.area.indentLines(-1) }) }),
-            parts.Hit("Select lines", "", "Ctrl L", fn() { this.edit(fn() { this.area.selectLines() }) }),
-            parts.Hit("Select the next match", "", "Ctrl D", fn() { this.edit(fn() { this.area.selectNext() }) }),
-            parts.Hit("Go to the other bracket", "", "Ctrl Shift \\", fn() { this.edit(fn() { this.area.jumpBracket() }) }),
-            parts.Hit("Suggest names", "", "Ctrl Space", fn() { this.complete() }),
-            parts.Hit("Save", "", "Ctrl S", fn() { this.save() }),
-            parts.Hit("Save all", "", "Ctrl Shift S", fn() { this.storeAll() }),
-            parts.Hit("Close the file", "", "Ctrl W", fn() { this.close(this.current) }),
-            parts.Hit("Open the closed file again", "", "Ctrl Shift T", fn() { this.reopen() }),
-            parts.Hit("New file…", "", "Ctrl N", fn() { this.make(this.project, false) }),
-            parts.Hit("New page…", "", "", fn() { this.newPage() }),
-            parts.Hit("New level…", "", "", fn() { this.newLevel() }),
-            parts.Hit("Switch between level and text", "", "Ctrl E", fn() { this.switchView() }),
-            parts.Hit("New project…", "", "", fn() { this.newProject() }),
-            parts.Hit("Open folder…", "", "Ctrl O", fn() { this.chooseFolder(this.home()) }),
-            parts.Hit("Open a recent project…", "", "Ctrl R", fn() { this.findRecent() }),
-            parts.Hit("Find", "", "Ctrl F", fn() { this.findText() }),
-            parts.Hit("Replace", "", "Ctrl H", fn() { this.findText(true) }),
-            parts.Hit("Next match", "", "F3", fn() { this.findAgain(1) }),
-            parts.Hit("Previous match", "", "Shift F3", fn() { this.findAgain(-1) }),
-            parts.Hit("Search the project", "", "Ctrl Shift F", fn() { this.findEverywhere() }),
-            parts.Hit("Go to line…", "", "Ctrl G", fn() { this.findLine() }),
-            parts.Hit("Go to a name…", "", "Ctrl Shift O", fn() { this.findName() }),
-            parts.Hit("Go to the definition", "", "F12", fn() { this.jump(this.area.document.caret) }),
-            parts.Hit("Next problem", "", "F8", fn() { this.nextProblem(1) }),
-            parts.Hit("Previous problem", "", "Shift F8", fn() { this.nextProblem(-1) }),
-            parts.Hit("Go back", "", "Alt Left", fn() { this.travel(this.back, this.ahead) }),
-            parts.Hit("Go forward", "", "Alt Right", fn() { this.travel(this.ahead, this.back) }),
-            parts.Hit("Format the file", "", "Ctrl Shift I", fn() { this.format() }),
-            parts.Hit("Show or hide the files", "", "Ctrl B", fn() { this.toggleSide() }),
-            parts.Hit("Show or hide the panel", "", "Ctrl J", fn() { this.togglePanel() }),
-            parts.Hit("Show problems", "", "Ctrl Shift M", fn() { this.page(0) }),
-            parts.Hit("Show the output", "", "Ctrl Shift U", fn() { this.page(1) }),
-            parts.Hit("Go to the files", "", "Ctrl Shift E", fn() { this.focusFiles() }),
-            parts.Hit("Copy the output", "", "", fn() { _ = system.setClipboard(this.output.text()) }),
-            parts.Hit("Change between dark and light", "", "", fn() { this.bright = !this.bright; this.dress(); this.keepPreferences() }),
-            parts.Hit("Larger", "", "Ctrl +", fn() { this.resizeAll(0.125) }),
-            parts.Hit("Smaller", "", "Ctrl -", fn() { this.resizeAll(-0.125) }),
-            parts.Hit("Normal size", "", "Ctrl 0", fn() { this.resizeAll(1 - this.zoom) })
+    // Every command, in the order of the menus. The list of commands reads the same groups.
+    private fn groups() -> [menus.Group] {
+        let has = this.project != ""
+        let file = this.sheets.length > 0
+        let text = file && this.area.visible
+        let runs = this.runner.running()
+        let still = this.session.paused
+        let can = has && !system.mobile()
+        let list = [
+            menus.Group("File", [
+                entry("New file…", "Ctrl N", has, fn() { this.make(this.project, false) }),
+                entry("New folder…", "", has, fn() { this.make(this.project, true) }),
+                entry("New page…", "", has, fn() { this.newPage() }),
+                entry("New level…", "", has, fn() { this.newLevel() }),
+                entry("New project…", "", true, fn() { this.newProject() }, true),
+                entry("Open folder…", "Ctrl O", true, fn() { this.chooseFolder(this.home()) }),
+                entry("Open a recent project…", "Ctrl R", this.recent.length > 0, fn() { this.findRecent() }),
+                entry("Save", "Ctrl S", file, fn() { this.save() }, true),
+                entry("Save all", "Ctrl Shift S", file, fn() { this.storeAll() }),
+                entry("Close the file", "Ctrl W", file, fn() { this.close(this.current) }, true),
+                entry("Open the closed file again", "Ctrl Shift T", this.gone.length > 0, fn() { this.reopen() }),
+                entry("Close the project", "", has, fn() { this.closeProject() }),
+                entry("Quit", "", !system.mobile(), fn() { quit() }, true)]),
+            menus.Group("Edit", [
+                entry("Undo", "Ctrl Z", text, fn() { this.edit(fn() { _ = this.area.document.undo() }) }),
+                entry("Redo", "Ctrl Y", text, fn() { this.edit(fn() { _ = this.area.document.redo() }) }),
+                entry("Cut", "Ctrl X", text, fn() { this.edit(fn() { this.area.cut() }) }, true),
+                entry("Copy", "Ctrl C", text, fn() { this.area.copy() }),
+                entry("Paste", "Ctrl V", text, fn() { this.edit(fn() { this.area.paste() }) }),
+                entry("Find", "Ctrl F", text, fn() { this.findText() }, true),
+                entry("Replace", "Ctrl H", text, fn() { this.findText(true) }),
+                entry("Next match", "F3", text, fn() { this.findAgain(1) }),
+                entry("Previous match", "Shift F3", text, fn() { this.findAgain(-1) }),
+                entry("Search the project", "Ctrl Shift F", has, fn() { this.findEverywhere() }),
+                entry("Turn lines into comments and back", "Ctrl /", text, fn() { this.edit(fn() { this.area.toggleComment() }) }, true),
+                entry("Indent lines", "Ctrl ]", text, fn() { this.edit(fn() { this.area.indentLines(1) }) }),
+                entry("Outdent lines", "Ctrl [", text, fn() { this.edit(fn() { this.area.indentLines(-1) }) }),
+                entry("Suggest names", "Ctrl Space", text, fn() { this.complete() }),
+                entry("Format the file", "Ctrl Shift I", text, fn() { this.format() })]),
+            menus.Group("Selection", [
+                entry("Select everything", "Ctrl A", text, fn() { this.area.document.selectAll() }),
+                entry("Select lines", "Ctrl L", text, fn() { this.edit(fn() { this.area.selectLines() }) }),
+                entry("Select the next match", "Ctrl D", text, fn() { this.edit(fn() { this.area.selectNext() }) }),
+                entry("Move lines up", "Alt Up", text, fn() { this.edit(fn() { this.area.moveLines(-1) }) }, true),
+                entry("Move lines down", "Alt Down", text, fn() { this.edit(fn() { this.area.moveLines(1) }) }),
+                entry("Copy lines up", "Shift Alt Up", text, fn() { this.edit(fn() { this.area.copyLines(-1) }) }),
+                entry("Copy lines down", "Shift Alt Down", text, fn() { this.edit(fn() { this.area.copyLines(1) }) }),
+                entry("Delete lines", "Ctrl Shift K", text, fn() { this.edit(fn() { this.area.deleteLines() }) }),
+                entry("New line below", "Ctrl Enter", text, fn() { this.edit(fn() { this.area.openLine(1) }) }, true),
+                entry("New line above", "Ctrl Shift Enter", text, fn() { this.edit(fn() { this.area.openLine(-1) }) })]),
+            menus.Group("View", [
+                entry("Commands…", "Ctrl Shift P", true, fn() { this.findCommand() }),
+                entry("Files", "Ctrl B", has, fn() { this.toggleSide() }, true, has && match this.compact() { true => this.drawer, false => this.sideShown }),
+                entry("Panel", "Ctrl J", has, fn() { this.togglePanel() }, false, has && this.pages.visible),
+                entry("Problems", "Ctrl Shift M", has, fn() { this.page(0) }, true),
+                entry("Output", "Ctrl Shift U", has, fn() { this.page(1) }),
+                entry("Debugger", "Ctrl Shift Y", has, fn() { this.page(3) }),
+                entry("Copy the output", "", has && this.output.text() != "", fn() { _ = system.setClipboard(this.output.text()) }),
+                entry("Switch between picture and text", "Ctrl E", file && (this.paged() || this.desk().length > 0 || this.levelled()), fn() { this.switchView() }, true),
+                entry("Light colors", "", true, fn() { this.bright = !this.bright; this.dress(); this.keepPreferences() }, true, this.bright),
+                entry("Larger", "Ctrl +", this.zoom < 2.5, fn() { this.resizeAll(0.125) }),
+                entry("Smaller", "Ctrl -", this.zoom > 0.75, fn() { this.resizeAll(-0.125) }),
+                entry("Normal size", "Ctrl 0", this.zoom != 1, fn() { this.resizeAll(1 - this.zoom) }),
+                entry("Full screen", "", !system.mobile(), fn() { _ = display.toggleFullscreen() }, false, display.fullscreen())]),
+            menus.Group("Go", [
+                entry("Back", "Alt Left", this.back.length > 0, fn() { this.travel(this.back, this.ahead) }),
+                entry("Forward", "Alt Right", this.ahead.length > 0, fn() { this.travel(this.ahead, this.back) }),
+                entry("File…", "Ctrl P", has, fn() { this.findFile() }, true),
+                entry("Name…", "Ctrl Shift O", text, fn() { this.findName() }),
+                entry("Line…", "Ctrl G", text, fn() { this.findLine() }),
+                entry("Definition", "F12", text, fn() { this.jump(this.area.document.caret) }),
+                entry("Other bracket", "Ctrl Shift \\", text, fn() { this.edit(fn() { this.area.jumpBracket() }) }),
+                entry("Next problem", "F8", this.notes.notes.length > 0, fn() { this.nextProblem(1) }, true),
+                entry("Previous problem", "Shift F8", this.notes.notes.length > 0, fn() { this.nextProblem(-1) }),
+                entry("Next tab", "Ctrl Tab", this.sheets.length > 1, fn() { this.turn(1) }, true),
+                entry("Previous tab", "Ctrl Shift Tab", this.sheets.length > 1, fn() { this.turn(-1) }),
+                entry("List of files", "Ctrl Shift E", has, fn() { this.focusFiles() })]),
+            menus.Group("Run", [
+                entry("Debug the project", "F5", can && !this.session.on, fn() { this.start(true) }),
+                entry("Run without the debugger", "Ctrl F5", can, fn() { this.start() }),
+                entry("Start again", "Ctrl Shift F5", can && runs, fn() { this.restart() }),
+                entry("Stop the program", "Shift F5", runs, fn() { this.halt() }),
+                entry(match still { true => "Continue", false => "Pause" }, "F6", this.session.on, fn() { this.hold() }, true),
+                entry("Next line", "F10", still, fn() { this.step("n") }),
+                entry("Into the function", "F11", still, fn() { this.step("s") }),
+                entry("Out of the function", "Shift F11", still, fn() { this.step("o") }),
+                entry("Set or remove a breakpoint", "F9", text, fn() { this.toggleStop(this.area.document.caret.line) }, true),
+                entry("Remove all breakpoints", "", this.session.stops.items().length > 0, fn() { this.clearStops() }),
+                entry("Run in a tab", "", can, fn() { this.show2("tab") }, true, this.pane.where == "tab"),
+                entry("Run beside the files", "", can, fn() { this.show2("beside") }, false, this.pane.where == "beside"),
+                entry("Run in its own window", "", can, fn() { this.show2("window") }, false, this.pane.where == "window")]),
+            menus.Group("Help", [
+                entry("Keyboard shortcuts", "F1", true, fn() { this.shortcuts() }),
+                entry("About CASIDE", "", true, fn() { this.about() })])
         ]
+        return list
+    }
+    private fn levelled() -> Bool { for sheet in this.here() { return strings.endsWith(sheet.path, ".tmj") || strings.endsWith(sheet.path, ".ldtk") } return false }
+    private fn commands() -> [parts.Hit] {
+        let all: [parts.Hit] = []
+        for group in this.groups() { for hit in group.hits { if hit.enabled { hit.detail = group.name; all.push(hit) } } }
+        return all
+    }
+    private fn openMenu(index: Int) {
+        let box = this.titles.boxOf(index)
+        this.options.open(box.x, box.y + box.h, this.groups()[index].hits, 220)
+    }
+    // All menus behind one button, where the window is narrow.
+    private fn openMenus() {
+        let hits: [parts.Hit] = []
+        for group in this.groups() { hits.push(parts.Hit(group.name, "", "", fn() { this.options.open(this.more.x, this.more.y + this.more.height + 2, group.hits, 220) })) }
+        this.options.open(this.more.x, this.more.y + this.more.height + 2, hits)
+    }
+    private fn shortcuts() {
+        let hits: [parts.Hit] = []
+        for group in this.groups() { for hit in group.hits { if hit.keys != "" { hits.push(parts.Hit(hit.name, group.name, hit.keys, match hit.enabled { true => hit.run, false => fn() {} })) } } }
+        hits.push(parts.Hit("Go to a tab", "Go", "Alt 1 … 9", fn() {}))
+        hits.push(parts.Hit("Leave the game", "Run", "Shift Esc", fn() {}))
+        this.palette.open("Search the shortcuts", hits)
+        this.root.focus.focus(this.palette.field)
+    }
+    private fn about() {
+        let rook = match this.service.version { "" => "", _ => "   Rook ${this.service.version}" }
+        this.ask.open("CASIDE ${VERSION}", "Made with Castrel${rook}", [parts.Choice("Close", fn(text: String) {})])
+        this.root.focus.focus(this.ask)
+    }
+    private fn tabMenu(index: Int) {
+        if index >= this.sheets.length { this.options.open(mouseX(), mouseY(), [parts.Hit("Stop and close", "", "", fn() { this.closeGame() })]); return }
+        let sheet = this.sheets[index]
+        let others = fn(all: [parts.Sheet]) { for other in all { if other != sheet { this.shutTab(other) } } }
+        this.options.open(mouseX(), mouseY(), [parts.Hit("Close", "", "Ctrl W", fn() { this.close(this.sheetOf(sheet.path)) }),
+            parts.Hit("Close the others", "", "", fn() { others(collections.filter(this.sheets, fn(other: parts.Sheet) -> Bool { return true })) }, "", this.sheets.length > 1),
+            parts.Hit("Close all saved files", "", "", fn() { for other in collections.filter(this.sheets, fn(other: parts.Sheet) -> Bool { return !other.dirty() }) { this.drop(other) } }),
+            parts.Hit("Copy path", "", "", fn() { _ = system.setClipboard(sheet.path) }, "", true, false, true),
+            parts.Hit("Copy path in the project", "", "", fn() { _ = system.setClipboard(disk.inside(sheet.path, this.project)) })])
+    }
+    // Files with changes stay open, so that nobody has to answer many questions.
+    private fn shutTab(sheet: parts.Sheet) { if sheet.dirty() { this.say("Files with changes stay open") } else { this.drop(sheet) } }
+    private fn sort(from: Int, to: Int) {
+        let sheet = this.sheets[from]
+        let shown = this.sheets[this.current]
+        this.sheets[from] = this.sheets[to]
+        this.sheets[to] = sheet
+        this.current = this.sheetOf(shown.path)
     }
     private fn findCommand() {
         this.palette.open("Run a command", this.commands())
         this.root.focus.focus(this.palette.field)
     }
     private fn save() { for sheet in this.here() { if this.store(sheet) { this.say("Saved ${sheet.name}") } } }
-    private fn page(index: Int) { this.pages.selected = index; if this.compact() { this.sheet = true; this.drawer = false } else { this.panelShown = true } }
-    private fn togglePanel() { if this.compact() { this.sheet = !this.sheet; this.drawer = false } else { this.panelShown = !this.panelShown } }
-    private fn toggleSide() { if this.project == "" { this.findCommand() } else if this.compact() { this.drawer = !this.drawer } else { this.sideShown = !this.sideShown } }
+    private fn page(index: Int) { if this.project == "" { return } this.pages.selected = index; if this.compact() { this.sheet = true; this.drawer = false } else { this.panelShown = true } }
+    private fn togglePanel() { if this.project == "" { return } if this.compact() { this.sheet = !this.sheet; this.drawer = false } else { this.panelShown = !this.panelShown } }
+    private fn toggleSide() { if this.project == "" { return } if this.compact() { this.drawer = !this.drawer } else { this.sideShown = !this.sideShown } }
     private fn resizeAll(by: Float) {
         this.zoom = clamp(this.zoom + by, 0.75, 2.5)
         gfx.windowZoom(this.zoom)
@@ -1205,6 +1330,8 @@ class Shell extends App {
     // What stays for the next time
     private fn keepPreferences() {
         for data in this.preferences {
+            data.setString("open", this.project)
+            data.setBool("inspector", this.inspectorShown)
             data.setString("recent", strings.join(this.recent, "\n"))
             data.setBool("bright", this.bright)
             data.setFloat("zoom", this.zoom)
@@ -1319,11 +1446,16 @@ class Shell extends App {
         gfx.sharp()
         gfx.antialias(4)
         display.keyboardPan(false)
+        // Without the clock of the display, its speed is a guess.
+        if !display.vsync() { castrelConfigure(60, 60, false, false, true) }
+        var last = ""
         this.preferences = [save.SaveData("caside", "preferences")]
         for data in this.preferences {
             _ = data.load()
             for folder in strings.split(data.getString("recent", ""), "\n") { if folder != "" { this.recent.push(folder) } }
             this.bright = data.getBool("bright", false)
+            this.inspectorShown = data.getBool("inspector", true)
+            last = data.getString("open", match this.recent.length > 0 { true => this.recent[0], false => "" })
             this.zoom = data.getFloat("zoom", 1)
             this.sideWidth = data.getFloat("side", 248)
             this.panelHeight = data.getFloat("panel", 196)
@@ -1336,6 +1468,10 @@ class Shell extends App {
         style.plain = [fonts.load("inter.ttf", 13)]
         style.small = [fonts.load("inter.ttf", 12)]
         style.mono = [fonts.load("jetbrains-mono.ttf", 13)]
+        this.welcome.title = [fonts.load("inter.ttf", 30)]
+        this.welcome.home = setting("HOME")
+        this.welcome.actions = [parts.Hit("New project…", "", "", fn() { this.newProject() }, "plus"), parts.Hit("Open folder…", "", "Ctrl O", fn() { this.chooseFolder(this.home()) }, "folder"),
+            parts.Hit("Commands…", "", "Ctrl Shift P", fn() { this.findCommand() }, "search")]
         this.root.theme.useFont(style.plain[0])
         this.area.typeface = style.mono
         this.area.spacing = 8
@@ -1344,9 +1480,9 @@ class Shell extends App {
         this.wanted.skin = [parts.FlatSkin()]
         this.wire()
 
-        let controls: [ui.Control] = [this.area, this.stage, this.inspector, this.inspectorEdge, this.trail, this.tabs, this.bar, this.panelEdge, this.pages, this.notes, this.output, this.results, this.calls, this.values, this.callsEdge,
+        let controls: [ui.Control] = [this.welcome, this.area, this.stage, this.inspector, this.inspectorEdge, this.trail, this.tabs, this.bar, this.panelEdge, this.pages, this.notes, this.output, this.results, this.calls, this.values, this.callsEdge,
             this.wanted, this.shut, this.tree, this.add, this.sideEdge, this.menu, this.finder, this.play, this.modeTool, this.bug, this.onward, this.over, this.into, this.out, this.stop, this.panelTool,
-            this.more, this.palette, this.options, this.ask]
+            this.more, this.titles, this.palette, this.options, this.ask]
         for control in controls {
             // Popups lie above everything.
             if control == this.wanted { for other in this.studio.controls() { this.root.add(other) } for other in this.pane.controls() { this.root.add(other) } }
@@ -1356,8 +1492,9 @@ class Shell extends App {
         this.dress()
         var folder = this.project
         this.project = ""
-        if folder == "" && this.recent.length > 0 && disk.isFolder(this.recent[0]) { folder = this.recent[0] }
+        if folder == "" && last != "" && disk.isFolder(last) { folder = last }
         if folder != "" { this.openProject(folder) }
+        if this.project == "" { this.greet() }
     }
     private fn wire() {
         this.studio.wire()
@@ -1384,7 +1521,12 @@ class Shell extends App {
             this.ask.askText("Name of the property", "", "", [parts.Choice("Add", done), parts.Choice("Cancel", fn(text: String) {})])
             this.root.focus.focus(this.ask.field)
         })
-        this.inspectorEdge.moved.connect(fn(by: Float) { this.inspectorWidth = clamp(this.inspectorWidth - by, 200, 520) })
+        this.inspectorEdge.moved.connect(fn(by: Float) {
+            let next = match this.inspectorShown { true => this.inspectorWidth, false => 0.0 } - by
+            this.inspectorShown = next >= 100
+            if this.inspectorShown { this.inspectorWidth = clamp(next, 200, 520) }
+        })
+        this.inspectorEdge.again.connect(fn(on: Bool) { this.inspectorShown = true; this.inspectorWidth = 280 })
         this.stage.told.connect(fn(text: String) { this.say(text) })
         this.stage.texted.connect(fn(on: Bool) { this.switchView() })
         this.stage.asked.connect(fn(on: Bool) {
@@ -1412,11 +1554,27 @@ class Shell extends App {
         this.notes.picked.connect(fn(note: parts.Note) { this.openAt(note.path, note.line, note.from) })
         this.results.picked.connect(fn(note: parts.Note) { this.openAt(note.path, note.line, note.from) })
         this.output.picked.connect(fn(line: String) { this.follow(line) })
-        this.sideEdge.moved.connect(fn(by: Float) { this.sideWidth = clamp(this.sideWidth + by, 160, 480) })
-        this.panelEdge.moved.connect(fn(by: Float) { this.panelHeight = clamp(this.panelHeight - by, 80, max(80, canvasHeight() - 240)) })
+        // Pulled far enough, they close. The same edge opens them again.
+        this.sideEdge.moved.connect(fn(by: Float) {
+            let next = match this.sideShown { true => this.sideWidth, false => 0.0 } + by
+            this.sideShown = next >= 80
+            if this.sideShown { this.sideWidth = clamp(next, 160, max(160, min(600, canvasWidth() - 480))) }
+        })
+        this.sideEdge.again.connect(fn(on: Bool) { this.sideShown = true; this.sideWidth = 248 })
+        this.panelEdge.moved.connect(fn(by: Float) {
+            let next = match this.panelShown { true => this.panelHeight, false => 0.0 } - by
+            this.panelShown = next >= 50
+            if this.panelShown { this.panelHeight = clamp(next, 100, max(100, canvasHeight() - 240)) }
+        })
+        this.panelEdge.again.connect(fn(on: Bool) { this.panelShown = true; this.panelHeight = 196 })
+        this.titles.opened.connect(fn(index: Int) { this.openMenu(index) })
+        this.welcome.picked.connect(fn(folder: String) { if disk.isFolder(folder) { this.openProject(folder) } else { this.say("The folder ${folder} does not exist", true); this.greet() } })
+        this.welcome.dropped.connect(fn(folder: String) { this.forget(folder) })
+        this.tabs.asked.connect(fn(index: Int) { this.tabMenu(index) })
+        this.tabs.sorted.connect(fn(places: (Int, Int)) { this.sort(places.0, places.1) })
         this.menu.clicked.connect(fn(on: Bool) { this.toggleSide() })
         this.panelTool.clicked.connect(fn(on: Bool) { this.togglePanel() })
-        this.finder.clicked.connect(fn(on: Bool) { this.findFile() })
+        this.finder.clicked.connect(fn(on: Bool) { if this.project == "" { this.findCommand() } else { this.findFile() } })
         this.play.clicked.connect(fn(on: Bool) { this.start() })
         this.modeTool.clicked.connect(fn(on: Bool) { this.modes(Vec2(this.play.x, this.play.y + this.play.height + 3), 180) })
         this.pane.attached.connect(fn(on: Bool) { if this.pane.covers() { if this.compact() { this.sheet = false; this.drawer = false } this.focusPage() } })
@@ -1449,7 +1607,7 @@ class Shell extends App {
         this.area.stopped.connect(fn(line: Int) { this.toggleStop(line) })
         this.callsEdge.moved.connect(fn(by: Float) { this.callsWidth = clamp(this.callsWidth + by, 180, 900) })
         this.add.clicked.connect(fn(on: Bool) { this.treeMenu([]) })
-        this.more.clicked.connect(fn(on: Bool) { this.findCommand() })
+        this.more.clicked.connect(fn(on: Bool) { this.openMenus() })
         this.palette.closed.connect(fn(on: Bool) { this.focusPage() })
         this.ask.closed.connect(fn(on: Bool) { this.focusPage() })
         this.bar.closed.connect(fn(on: Bool) { this.focusPage() })
@@ -1483,6 +1641,7 @@ class Shell extends App {
             this.output.write(line.0, match strings.contains(line.0, "error:") { true => c.error, false => match line.1 { true => c.warning, false => c.text } })
         })
         this.runner.ended.connect(fn(status: Int) {
+            if this.project == "" { return }
             this.session.end()
             let playing = this.pane.live()
             let filled = this.pane.filling
@@ -1509,14 +1668,28 @@ class Shell extends App {
         for cover in this.covers() { cover.place(safe.x, safe.y, safe.w, safe.h) }
         var right = safe.x + safe.w - 6
         let line = safe.y + 3
+        let has = this.project != ""
+        this.titles.visible = !compact && safe.w >= 1000 && !this.pane.filling
+        this.titles.place(safe.x + 8, safe.y, this.titles.wide(), head - 1)
+        this.more.visible = !this.titles.visible && !this.pane.filling
+        this.more.icon = match compact && has { true => "more", false => "menu" }
+        this.menu.visible = has && !this.pane.filling
+        this.panelTool.visible = has && !this.pane.filling
+        this.stop.visible = has && !this.pane.filling
+        // The button for the files is where the drawer opens. Beside a mouse, it is next to the one of the panel.
         this.menu.icon = match compact { true => "menu", false => "left panel" }
         this.menu.lit = this.sideShown && !compact
-        this.menu.place(safe.x + 6, line, button, button)
-        right -= button
-        this.more.place(right, line, button, button)
+        var from = safe.x + 6
+        if compact {
+            if has { this.menu.place(from, line, button, button); from += button }
+            right -= button
+            this.more.place(right, line, button, button)
+        } else if this.more.visible { this.more.place(from, line, button, button); from += button }
+        else { from = this.titles.x + this.titles.width }
         right -= button
         this.panelTool.place(right, line, button, button)
         this.panelTool.lit = match compact { true => this.sheet, false => this.panelShown }
+        if !compact { right -= button; this.menu.place(right, line, button, button) }
         right -= button + 8
         this.stop.place(right, line, button, button)
         this.stop.enabled = this.runner.running()
@@ -1530,8 +1703,8 @@ class Shell extends App {
         this.onward.icon = match this.session.paused { true => "play", false => "pause" }
         this.onward.tint = match this.session.paused { true => this.look.colors.good, false => -1 }
         this.onward.hint = match this.session.paused { true => "Continue (F5)", false => "Pause (F6)" }
-        this.play.visible = !debugging
-        this.bug.visible = !debugging && !system.mobile()
+        this.play.visible = !debugging && has
+        this.bug.visible = !debugging && !system.mobile() && has
         this.bug.label = match compact { true => "", false => "Debug" }
         this.bug.enabled = this.project != ""
         let other = this.bug.wide(button)
@@ -1542,14 +1715,23 @@ class Shell extends App {
         right -= wide
         this.play.place(right, line, wide, button)
         this.play.enabled = this.project != ""
-        this.finder.visible = !compact
-        let room = min(460, safe.w * 0.34)
-        this.finder.place(floor(safe.x + (safe.w - room) / 2), safe.y + 5, floor(room), head - 10)
+        if !has { right = safe.x + safe.w - 6 }
+        let room = min(min(460, safe.w * 0.34), right - from - 24)
+        this.finder.visible = !compact && room >= 120
+        this.finder.text = match this.project { "" => "Search commands", _ => path.name(this.project) }
+        this.finder.hint = match this.project { "" => "Ctrl Shift P", _ => "Ctrl P" }
+        this.finder.place(floor(clamp(safe.x + (safe.w - room) / 2, from + 12, max(from + 12, right - 12 - room))), safe.y + 5, floor(max(0, room)), head - 10)
+        this.starting = from
+        this.ending = right
+        this.welcome.visible = !has
+        this.welcome.place(safe.x, top, safe.w, bottom - top)
 
         var left = safe.x
-        this.tree.visible = this.project != "" && (this.sideShown && !compact || compact && this.drawer)
+        this.tree.visible = has && (this.sideShown && !compact || compact && this.drawer)
         this.add.visible = this.tree.visible
-        this.sideEdge.visible = this.tree.visible && !compact
+        this.sideEdge.visible = has && !compact
+        this.sideEdge.closed = !this.tree.visible
+        this.sideEdge.place(left - 3, top, 7, bottom - top)
         if this.tree.visible {
             let wide = match compact { true => min(300, safe.w * 0.7), false => this.sideWidth }
             this.tree.place(left, top + 32, wide, bottom - top - 32)
@@ -1558,10 +1740,12 @@ class Shell extends App {
         }
         var width = safe.x + safe.w - left
         var low = bottom
-        let panel = match compact { true => this.sheet, false => this.panelShown }
+        let panel = has && match compact { true => this.sheet, false => this.panelShown }
         let tall = match compact { true => floor(safe.h * 0.45), false => this.panelHeight }
         let titles = match compact { true => 40.0, false => 32.0 }
-        this.panelEdge.visible = panel && !compact
+        this.panelEdge.visible = has && !compact
+        this.panelEdge.closed = !panel
+        this.panelEdge.place(left, low - 4, width, 7)
         this.pages.visible = panel
         this.shut.visible = panel
         this.notes.visible = panel && this.pages.selected == 0
@@ -1616,17 +1800,17 @@ class Shell extends App {
         this.stage.desks = this.desk()
         this.stage.visible = level
         this.inspector.desks = this.desk()
-        this.inspector.visible = level
+        this.inspector.visible = level && (this.inspectorShown || compact)
         this.inspectorEdge.visible = level && !compact
-        let across = min(this.inspectorWidth, width * 0.5)
+        this.inspectorEdge.closed = !this.inspector.visible
+        let across = match this.inspector.visible { true => min(this.inspectorWidth, width * 0.5), false => 0.0 }
         this.stage.place(left, top + tab + path, width - across, low - top - tab - path)
         this.inspector.place(left + width - across, top + tab + path, across, low - top - tab - path)
         this.inspectorEdge.place(left + width - across - 3, top + tab + path, 7, low - top - tab - path)
         if !this.area.visible { this.bar.visible = false }
         let find = min(440, width - 16)
         this.bar.place(match this.paged() { true => this.area.x + this.area.width, false => left + width } - find - 12, top + tab + 4, find, this.bar.tall())
-        for tool in [this.menu, this.more, this.panelTool, this.stop] { tool.visible = !this.pane.filling }
-        this.tabs.visible = !this.pane.filling
+        this.tabs.visible = !this.pane.filling && has
     }
     private fn pick(index: Int) {
         if index < this.sheets.length { this.show(index) } else { this.pane.front = true }
@@ -1656,6 +1840,10 @@ class Shell extends App {
         if pressed("f10") { this.step("n") }
         if pressed("f11") { this.step(match shift { true => "o", false => "s" }) }
         if pressed("f12") && this.sheets.length > 0 { this.jump(this.area.document.caret) }
+        if alt && !ctrl && !shift && this.titles.visible {
+            let letters = strings.chars("fesvgrh")
+            for i in 0..letters.length { if pressed(letters[i]) { this.titles.open(i); return } }
+        }
         if alt && !ctrl {
             if pressed("left") { this.travel(this.back, this.ahead) }
             if pressed("right") { this.travel(this.ahead, this.back) }
@@ -1787,7 +1975,10 @@ class Shell extends App {
         this.pane.step(dt, !this.palette.visible && !this.ask.visible && !this.options.visible && !this.studio.picker.visible)
         // After the page took the letters of this frame.
         if this.saving == 1 { this.save() } else if this.saving == 2 { this.storeAll() }
+        this.titles.follow(this.options, !this.palette.visible && !this.ask.visible && !this.studio.picker.visible && !this.pane.holds())
         this.useStarts()
+        this.useZones()
+        this.name()
         this.studio.step(dt)
         if this.studio.pages.visible && !this.studio.pages.busy() && !this.studio.picker.visible && !this.ask.visible && !this.palette.visible && (this.studio.pages.focused || this.studio.pages.field.focused) { this.root.focus.focus(this.studio.canvas) }
         // Keys belong to the level unless someone types a value.
@@ -1811,20 +2002,28 @@ class Shell extends App {
         this.pane.close()
         this.service.stop()
     }
+    private fn zone(box: Box, run: fn()) {
+        this.zones.push((box, run))
+        if box.contains(mouseX(), mouseY()) { look.fill(box.x, box.y, box.w, box.h, this.look.colors.hover) }
+    }
     private fn status(y: Float, x: Float, width: Float) {
         let c = this.look.colors
         look.fill(x, y, width, 24, c.frame)
         look.fill(x, y, width, 1, c.line)
-        var errors = 0
-        var warnings = 0
-        for note in this.notes.notes { if note.kind == parts.ERROR { errors += 1 } else { warnings += 1 } }
+        this.zones.clear()
         var at = x + 12
-        look.icon("error", at, y + 5, 14, match errors > 0 { true => c.error, false => c.faint })
-        this.look.note("${errors}", at + 19, y, 25, c.muted)
-        at += 40
-        look.icon("warning", at, y + 5, 14, match warnings > 0 { true => c.warning, false => c.faint })
-        this.look.note("${warnings}", at + 19, y, 25, c.muted)
-        at += 48
+        if this.project != "" {
+            var errors = 0
+            var warnings = 0
+            for note in this.notes.notes { if note.kind == parts.ERROR { errors += 1 } else { warnings += 1 } }
+            this.zone(Box(at - 6, y + 1, 84, 23), fn() { if this.pages.visible && this.pages.selected == 0 { this.togglePanel() } else { this.page(0) } })
+            look.icon("error", at, y + 5, 14, match errors > 0 { true => c.error, false => c.faint })
+            this.look.note("${errors}", at + 19, y, 25, c.muted)
+            at += 40
+            look.icon("warning", at, y + 5, 14, match warnings > 0 { true => c.warning, false => c.faint })
+            this.look.note("${warnings}", at + 19, y, 25, c.muted)
+            at += 48
+        }
         if this.messageTime > 0 { this.look.note(this.look.cut(this.message, width - 480), at, y, 25, match this.messageBad { true => c.error, false => c.text }) }
         else if this.session.paused { this.look.note(this.look.cut(this.state(), width - 480), at, y, 25, match this.session.reason { "error" => c.error, _ => c.warning }) }
         else if this.runner.running() { this.look.note(match this.session.on { true => "Debugging", false => "Running" }, at, y, 25, c.good) }
@@ -1838,6 +2037,7 @@ class Shell extends App {
         for part in texts {
             if part == "" { continue }
             right -= this.look.noteWidth(part)
+            if strings.startsWith(part, "Ln ") { this.zone(Box(right - 8, y + 1, this.look.noteWidth(part) + 16, 23), fn() { this.findLine() }) }
             this.look.note(part, right, y, 25, c.muted)
             right -= 22
         }
@@ -1862,7 +2062,7 @@ class Shell extends App {
         look.fill(0, 0, canvasWidth(), safe.y + head, c.frame)
         look.fill(0, 0, safe.x, canvasHeight(), c.frame)
         look.fill(0, safe.y + head - 1, canvasWidth(), 1, c.line)
-        this.look.write(match this.project { "" => "CASIDE", _ => path.name(this.project) }, this.menu.x + this.menu.width + 8, safe.y, head, c.text)
+        if !this.finder.visible { this.look.write(this.look.cut(match this.project { "" => "CASIDE", _ => path.name(this.project) }, max(0, this.ending - this.starting - 16)), this.starting + 8, safe.y, head, c.text) }
         if foot > 0 { this.status(safe.y + safe.h - foot, 0, canvasWidth()) }
         if this.tree.visible && !compact {
             look.fill(safe.x, safe.y + head, this.sideWidth, safe.h - head - foot, c.side)
@@ -1879,7 +2079,7 @@ class Shell extends App {
         }
         if this.pages.visible && this.pages.selected == 3 && !this.session.paused { this.look.write(this.debugHint(), this.pages.x + 14, this.pages.y + this.pages.height + 7, this.look.row(), c.muted) }
         this.pane.back()
-        if this.sheets.length == 0 && !this.pane.covers() { this.empty() }
+        if this.project != "" && this.sheets.length == 0 && !this.pane.covers() { this.empty() }
         for sheet in this.here() { if sheet.image != 0 && !this.pane.covers() { this.showImage(sheet.image) } }
         if compact && this.drawer && this.tree.visible {
             this.tree.visible = false
@@ -1895,7 +2095,7 @@ class Shell extends App {
             this.add.drawTree()
             for cover in this.covers() { if cover.visible { cover.drawTree() } }
         } else { this.root.draw() }
-        if !this.palette.visible && !this.options.visible && !this.ask.visible { for tool in [this.play, this.bug, this.onward, this.over, this.into, this.out, this.stop] { tool.drawHint() } this.modeTool.drawHint(); this.pane.hints(); this.studio.canvas.drawHint() }
+        if !this.palette.visible && !this.options.visible && !this.ask.visible { for tool in [this.play, this.bug, this.onward, this.over, this.into, this.out, this.stop, this.menu, this.panelTool, this.more, this.add, this.shut] { tool.drawHint() } this.modeTool.drawHint(); this.pane.hints(); this.studio.canvas.drawHint() }
         if compact && this.messageTime > 0 {
             let text = this.look.cut(this.message, safe.w - 60)
             let wide = this.look.width(text) + 28
@@ -1925,10 +2125,6 @@ class Shell extends App {
     }
     // What to do without an open file.
     private fn starts() -> [parts.Hit] {
-        if this.project == "" {
-            return [parts.Hit("Open a folder", "", "Ctrl O", fn() { this.chooseFolder(this.home()) }), parts.Hit("New project", "", "", fn() { this.newProject() }),
-                parts.Hit("Open a recent project", "", "Ctrl R", fn() { this.findRecent() })]
-        }
         return [parts.Hit("Open a file", "", "Ctrl P", fn() { this.findFile() }), parts.Hit("Run a command", "", "Ctrl Shift P", fn() { this.findCommand() }),
             parts.Hit("Search the project", "", "Ctrl Shift F", fn() { this.findEverywhere() }), parts.Hit("Debug the project", "", "F5", fn() { this.start(true) }),
             parts.Hit("Run the project", "", "Ctrl F5", fn() { this.start() })]
@@ -1936,6 +2132,18 @@ class Shell extends App {
     private fn startBox(index: Int) -> Box {
         let tall = match this.compact() { true => 42.0, false => 30.0 }
         return Box(floor(this.tabs.x + this.tabs.width / 2 - 180), this.tabs.y + match this.compact() { true => 40.0, false => 120.0 } + index * tall, 360, tall)
+    }
+    private fn useZones() {
+        if !pressed("mouse1") || this.pane.filling { return }
+        for cover in this.covers() { if cover.visible { return } }
+        for zone in this.zones { if zone.0.contains(mouseX(), mouseY()) { let run = zone.1; run(); return } }
+    }
+    // The window is called after what it shows.
+    private fn name() {
+        var title = "CASIDE"
+        if this.project != "" { title = path.name(this.project) + " — " + title }
+        for sheet in this.here() { title = match sheet.dirty() { true => "● ", false => "" } + sheet.name + " — " + title }
+        if title != this.title { this.title = title; display.setTitle(title) }
     }
     private fn empty() {
         let c = this.look.colors
@@ -1948,12 +2156,14 @@ class Shell extends App {
         }
     }
     private fn useStarts() {
-        if this.sheets.length > 0 || this.pane.covers() || !pressed("mouse1") || this.palette.visible || this.ask.visible || this.options.visible || this.drawer { return }
+        if this.project == "" || this.sheets.length > 0 || this.pane.covers() || !pressed("mouse1") || this.palette.visible || this.ask.visible || this.options.visible || this.drawer { return }
         let rows = this.starts()
         for i in 0..rows.length { if this.startBox(i).contains(mouseX(), mouseY()) { let run = rows[i].run; run(); return } }
     }
 }
 
+private fn entry(name: String, keys: String, enabled: Bool, run: fn(), split: Bool = false, checked: Bool = false) -> parts.Hit { return parts.Hit(name, "", keys, run, "", enabled, checked, split) }
+private const VERSION = "0.1.0"
 private const STARTER = "import game\n\nfn main() {\n    window(320, 180, \"My game\", 3)\n    while running() {\n        clear(0x202030)\n        text(\"Hello\", 140, 84, 0xffffff, 1)\n        present()\n    }\n}\n"
 
 private fn named(letter: String) -> Bool { let c = strings.codePoints(letter)[0]; return c == 95 || c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c > 127 }
@@ -1982,6 +2192,8 @@ fn main() {
     }
     let config = GameConfig(width, height, "CASIDE", scale)
     config.resizable = true
+    config.vsync = true
+    config.targetFPS = 240
     config.quitOnEscape = false
     config.pauseOnBlur = false
     runWithConfig(Shell(look.Look(), project), config)
