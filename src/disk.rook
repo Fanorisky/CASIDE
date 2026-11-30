@@ -11,6 +11,7 @@ fn isFolder(file: String) -> Bool {
     return match fs.info(file) { Ok(info) => match info.kind { Directory => true, _ => false }, Err(_) => false }
 }
 fn exists(file: String) -> Bool { return match fs.exists(file) { Ok(value) => value, Err(_) => false } }
+fn read(file: String) -> String { return match fs.readText(file) { Ok(text) => text, Err(_) => "" } }
 // When the file changed last, or -1 if it is gone.
 fn changed(file: String) -> Int { return match fs.info(file) { Ok(info) => info.modified, Err(_) => -1 } }
 

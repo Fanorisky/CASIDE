@@ -2,6 +2,7 @@ namespace studio
 // The editor for pages: it connects the canvas, the tree and the panel, and knows what belongs to a page.
 import book
 import canvas
+import checks
 import collections
 import disk
 import fields
@@ -163,6 +164,7 @@ class Studio {
                 for name in names { if strings.endsWith(name, ".style") { styles.push(name) } else if name != made.name && strings.endsWith(name, ".ui") { pieces.push(name) } }
             }
         }
+        if !made.used { pieces = this.templatesFor(sheet, folder) }
         if styles.length == 0 { for name in made.sheets { if strings.replace(name, ".style", "") == strings.replace(made.name, ".ui", "") { styles = [name] } } }
         if size.x < 16 || size.y < 16 { size = Vec2(640, 360) }
         made.screens = [book.Screen("Game", size.x, size.y)]
@@ -171,6 +173,39 @@ class Studio {
         sheet.linked = collections.filter(made.linked(), fn(other: parts.Sheet) -> Bool { return other != sheet })
         this.books.set(sheet.path, made)
         if made.draft.problem != "" && !this.modes.contains(sheet.path) { this.setMode(sheet.path, "split") }
+    }
+    // No program tells which templates the page has, so it gets all that fit together.
+    private fn templatesFor(sheet: parts.Sheet, folder: String) -> [String] {
+        let known: [String] = []
+        for e in panels.Draft(sheet.document.text()).roots { if e.tag == "template" { known.push(e.get("name")) } }
+        let pages: [String] = []
+        let result: [String] = []
+        this.walk(folder, [".ui"], pages, 0)
+        for file in pages {
+            let text = match file == sheet.path { true => "", false => disk.read(file) }
+            if !strings.contains(text, "<template") { continue }
+            var fits = true
+            let own: [String] = []
+            for e in panels.Draft(text).roots { if e.tag != "template" || collections.contains(known, e.get("name")) { fits = false } own.push(e.get("name")) }
+            if !fits || own.length == 0 { continue }
+            for name in own { known.push(name) }
+            result.push(disk.inside(file, folder))
+        }
+        return result
+    }
+    // A page with its styles and templates, or a sheet with the others of the folder, for the checks.
+    fn groupOf(sheet: parts.Sheet, open: fn(String) -> String) -> checks.Group {
+        for b in this.bookOf(sheet.path) {
+            let names = [b.name]
+            let texts = [sheet.document.text()]
+            for list in [b.pieces, b.styles] { for item in list { names.push(item.name); texts.push(item.sheet.document.text()) } }
+            return checks.Group(b.folder, names, texts)
+        }
+        let folder = this.assetsOf(sheet.path)
+        let names = [disk.inside(sheet.path, folder)]
+        let texts = [sheet.document.text()]
+        if checks.isStyle(sheet.path) { for file in this.sheetsIn(folder) { if file != sheet.path { names.push(disk.inside(file, folder)); texts.push(open(file)) } } }
+        return checks.Group(folder, names, texts)
     }
     private fn sheetsIn(folder: String) -> [String] { let list: [String] = []; this.walk(folder, [".style"], list, 0); return list }
     fn forget(file: String) { _ = this.books.remove(file) }
@@ -454,6 +489,8 @@ class Studio {
     // The cursor in the text and the chosen element stay together.
     private fn follow(b: book.Book) {
         if this.modeOf(b.sheet.path) != "split" { this.spot = -1; return }
+        // The elements are those of the last text that could be read.
+        if b.draft.problem != "" { return }
         let document = b.sheet.document
         let text = document.text()
         let at = offsetOf(text, document.caret)

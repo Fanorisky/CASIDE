@@ -1,0 +1,385 @@
+namespace checks
+// What is wrong in the files of a game that are not Rook: shaders, pages, styles, tables and levels.
+import collections
+import disk
+import game.shader as shader
+import panels
+import path
+import service
+import strings
+
+class Source {
+    var path: String
+    var text: String
+}
+// A page or a sheet with everything that belongs to it. The first file is the one that counts, and
+// the names are those in the folder of the assets.
+class Group {
+    var folder: String
+    var names: [String]
+    var texts: [String]
+}
+
+fn nothing() -> collections.Map<String, [service.Problem]> { return collections.Map<String, [service.Problem]>() }
+
+private const TABLES = ".json .tmj .tsj .ldtk .cdb"
+private const LARGE = 4000000
+private const FILES = ".png .jpg .jpeg .webp .svg .ttf .otf .wav .ogg .mp3"
+
+fn isTable(file: String) -> Bool { for end in strings.split(TABLES, " ") { if strings.endsWith(strings.lower(file), end) { return true } } return false }
+fn isShader(file: String) -> Bool { return strings.endsWith(strings.lower(file), ".rksl") }
+fn isPage(file: String) -> Bool { return strings.endsWith(strings.lower(file), ".ui") }
+fn isStyle(file: String) -> Bool { return strings.endsWith(strings.lower(file), ".style") }
+fn knows(file: String) -> Bool { return isTable(file) || isShader(file) || isPage(file) || isStyle(file) }
+
+private fn isLetter(c: Int) -> Bool { return c >= 97 && c <= 122 || c >= 65 && c <= 90 || c == 95 || c > 127 }
+private fn isDigit(c: Int) -> Bool { return c >= 48 && c <= 57 }
+
+private fn textOf(points: [Int]) -> String { return match strings.fromCodePoints(points) { Ok(text) => text, Err(_) => "" } }
+
+// Places in the lines of a text.
+private class Lines {
+    private var lines: [String]
+    constructor(text: String) { this.lines = strings.split(text, "\n") }
+    // A problem from there to the end of the word or the text in quotes. Lines and columns count from 0.
+    fn problem(error: Bool, text: String, line: Int, column: Int) -> service.Problem {
+        let row = int(clamp(line, 0, this.lines.length - 1))
+        let points = strings.codePoints(this.lines[row])
+        let from = int(clamp(column, 0, max(0, points.length - 1)))
+        var to = from
+        if to < points.length && points[to] == 34 {
+            to += 1
+            while to < points.length && points[to] != 34 { to += 1 }
+            to += 1
+        } else {
+            while to < points.length && (isLetter(points[to]) || isDigit(points[to]) || points[to] == 45 && to > from) { to += 1 }
+        }
+        return service.Problem(error, text, row, from, int(clamp(to, from + 1, max(from + 1, points.length))))
+    }
+    // The characters before a number of bytes.
+    fn columnOf(line: Int, count: Int) -> Int {
+        if line < 0 || line >= this.lines.length { return 0 }
+        var left = count
+        var column = 0
+        for point in strings.codePoints(this.lines[line]) {
+            if left <= 0 { break }
+            left -= match true { _ if point < 0x80 => 1, _ if point < 0x800 => 2, _ if point < 0x10000 => 3, _ => 4 }
+            column += 1
+        }
+        return column
+    }
+}
+private fn put(into: collections.Map<String, [service.Problem]>, file: String, problem: service.Problem) {
+    match into.get(file) { Some(list) => list.push(problem), None => into.set(file, [problem]) }
+}
+private fn wants(file: String) -> Bool {
+    if strings.contains(file, ":") || strings.contains(file, "{") || strings.contains(file, "\$") { return false }
+    for end in strings.split(FILES, " ") { if strings.endsWith(strings.lower(file), end) { return true } }
+    return false
+}
+
+// Shaders with the modules they import, which may have changes that are not saved.
+fn shaders(open: [Source], into: collections.Map<String, [service.Problem]>) {
+    let more: [(String, String)] = []
+    let texts = collections.Map<String, Lines>()
+    let seen = collections.Map<String, Bool>()
+    for item in open { more.push((item.path, item.text)) }
+    for item in open {
+        for problem in shader.problems(item.path, item.text, more) {
+            let key = "${problem.file}:${problem.line}:${problem.column}:${problem.text}"
+            if seen.contains(key) { continue }
+            seen.set(key, true)
+            let file = match strings.startsWith(problem.file, "<") { true => item.path, false => problem.file }
+            if !texts.contains(file) {
+                var text = disk.read(file)
+                for other in open { if other.path == file { text = other.text } }
+                texts.set(file, Lines(text))
+            }
+            match texts.get(file) {
+                Some(lines) => put(into, file, lines.problem(true, problem.text, problem.line - 1, lines.columnOf(problem.line - 1, problem.column - 1)))
+                None => {}
+            }
+        }
+    }
+}
+
+fn pages(group: Group, into: collections.Map<String, [service.Problem]>) {
+    let own = nothing()
+    let lines: [Lines] = []
+    for text in group.texts { lines.push(Lines(text)) }
+    let add = fn(error: Bool, file: String, text: String, line: Int, column: Int) {
+        for i in 0..group.names.length {
+            if group.names[i] == file { put(own, path.join(group.folder, file), lines[i].problem(error, text, line - 1, column - 1)); return }
+        }
+    }
+    let found = panels.mistakes(group.names, group.texts)
+    // Another sheet can define the class for another skin.
+    for item in found { add(!strings.startsWith(item.text, "no rule is for the class"), item.file, item.text, item.line, item.column) }
+    for i in 0..group.names.length {
+        let name = group.names[i]
+        if isPage(name) {
+            for e in panels.Draft(group.texts[i]).all() {
+                for k in 0..e.names.length {
+                    if !strings.contains(" src image font cursor click-sound hover-sound ", " ${e.names[k]} ") { continue }
+                    let file = first(e.values[k])
+                    if wants(file) && !disk.exists(path.join(group.folder, file)) { add(false, name, "there is no file ${file}", e.places[k].0, e.places[k].1) }
+                }
+            }
+        } else {
+            for entry in panels.entriesOf(group.texts[i]) {
+                if !strings.contains(" image font cursor click-sound hover-sound ", " ${entry.name} ") { continue }
+                let file = first(entry.value)
+                if wants(file) && !disk.exists(path.join(group.folder, file)) { add(false, name, "there is no file ${file}", entry.line, entry.column) }
+            }
+        }
+    }
+    for pair in own.items() {
+        // Several pages can use the same sheet.
+        for problem in pair.1 {
+            var known = false
+            for other in into.get(pair.0) ?? [] { known = known || other.line == problem.line && other.from == problem.from && other.text == problem.text }
+            if !known { put(into, pair.0, problem) }
+        }
+    }
+}
+private fn first(value: String) -> String { return strings.replace(strings.split(strings.trim(value), " ")[0], "\"", "") }
+
+// A sheet that no open page wears. The others of the folder may have its variables.
+fn sheet(group: Group, into: collections.Map<String, [service.Problem]>) {
+    let file = path.join(group.folder, group.names[0])
+    let alone = nothing()
+    pages(Group(group.folder, [group.names[0]], [group.texts[0]]), alone)
+    let mine = alone.get(file) ?? []
+    var asks = false
+    for problem in mine { asks = asks || isMissing(problem.text) }
+    if !asks || group.names.length == 1 { if mine.length > 0 { into.set(file, mine) } return }
+    let shared = nothing()
+    let names: [String] = []
+    let texts: [String] = []
+    for i in 1..group.names.length { names.push(group.names[i]); texts.push(group.texts[i]) }
+    names.push(group.names[0])
+    texts.push(group.texts[0])
+    pages(Group(group.folder, names, texts), shared)
+    let together = shared.get(file) ?? []
+    let left: [service.Problem] = []
+    for problem in mine {
+        var stays = !isMissing(problem.text)
+        for other in together { stays = stays || other.line == problem.line && other.from == problem.from }
+        if stays { left.push(problem) }
+    }
+    // Values with those variables only show now that they do not fit.
+    for problem in together {
+        var known = isMissing(problem.text)
+        for other in left { known = known || other.line == problem.line && other.from == problem.from }
+        if !known { left.push(problem) }
+    }
+    if left.length > 0 { into.set(file, left) }
+}
+private fn isMissing(text: String) -> Bool {
+    return strings.startsWith(text, "unknown variable") || strings.startsWith(text, "no @keyframes") || strings.contains(text, "mixin")
+}
+
+// Reads JSON and goes on after small mistakes, so that all of them show.
+private class Json {
+    var points: [Int]
+    var lines: Lines
+    var problems: [service.Problem] = []
+    // Texts with the name of their field, such as "image", and the field around it.
+    var texts: [(String, String, String, Int, Int)] = []
+    private var at: Int = 0
+    private var line: Int = 0
+    private var start: Int = 0
+    private var stopped: Bool = false
+
+    constructor(text: String) { this.points = strings.codePoints(text); this.lines = Lines(text) }
+    private fn add(error: Bool, text: String, line: Int, column: Int) { if this.problems.length < 100 { this.problems.push(this.lines.problem(error, text, line, column)) } }
+    private fn fail(text: String) { if !this.stopped { this.add(true, text, this.line, this.at - this.start) } this.stopped = true }
+    private fn peek() -> Int { return match this.at < this.points.length { true => this.points[this.at], false => 0 } }
+    private fn space() {
+        while this.at < this.points.length {
+            let c = this.points[this.at]
+            if c == 10 { this.line += 1; this.start = this.at + 1 }
+            else if c == 47 && this.at + 1 < this.points.length && (this.points[this.at + 1] == 47 || this.points[this.at + 1] == 42) { this.fail("JSON has no comments"); return }
+            else if c != 32 && c != 9 && c != 13 { return }
+            this.at += 1
+        }
+    }
+    fn read() {
+        if this.points.length > 0 && this.points[0] == 0xfeff { this.at = 1 }
+        this.space()
+        if this.at >= this.points.length { this.fail("the file is empty, write {} or []"); return }
+        this.value("", "", 0)
+        if this.stopped { return }
+        this.space()
+        if this.at < this.points.length { this.fail("nothing may follow after the end") }
+    }
+    private fn word() -> String {
+        var text = ""
+        var i = this.at
+        while i < this.points.length && i < this.at + 20 && (isLetter(this.points[i]) || isDigit(this.points[i])) { text += textOf([this.points[i]]); i += 1 }
+        return text
+    }
+    private fn value(name: String, owner: String, depth: Int) {
+        if this.stopped { return }
+        if depth > 200 { this.fail("this is nested too deeply"); return }
+        this.space()
+        let c = this.peek()
+        if c == 123 { this.object(name, depth) }
+        else if c == 91 { this.list(name, owner, depth) }
+        else if c == 34 {
+            let line = this.line
+            let column = this.at - this.start
+            let text = this.text(name != "")
+            if !this.stopped && name != "" && text != "" { this.texts.push((owner, name, text, line, column)) }
+        }
+        else if c == 45 || isDigit(c) { this.number() }
+        else if c == 0 { this.fail("the file ends too early") }
+        else if c == 39 { this.fail("texts have double quotes") }
+        else if isLetter(c) {
+            let word = this.word()
+            if word == "true" || word == "false" || word == "null" { this.at += word.length } else { this.fail("${word} is not a value. Texts need double quotes") }
+        }
+        else { this.fail("expected a value") }
+    }
+    private fn text(wanted: Bool) -> String {
+        let column = this.at - this.start
+        this.at += 1
+        let from = this.at
+        var plain = true
+        while true {
+            let c = this.peek()
+            if c == 34 { break }
+            if c < 32 { if !this.stopped { this.add(true, "the text has no end", this.line, column) } this.stopped = true; return "" }
+            if c == 92 {
+                plain = false
+                this.at += 1
+                let kind = this.peek()
+                if kind == 117 {
+                    for i in 1..5 {
+                        let digit = match this.at + i < this.points.length { true => this.points[this.at + i], false => 0 }
+                        if !(isDigit(digit) || digit >= 65 && digit <= 70 || digit >= 97 && digit <= 102) { this.fail("\\u needs four digits such as \\u00e9"); return "" }
+                    }
+                } else if kind != 34 && kind != 92 && kind != 47 && kind != 98 && kind != 102 && kind != 110 && kind != 114 && kind != 116 { this.fail("write \\\\ for a backslash"); return "" }
+            }
+            this.at += 1
+        }
+        this.at += 1
+        if !wanted || !plain || this.at - from > 500 { return "" }
+        let part: [Int] = []
+        for i in from..this.at - 1 { part.push(this.points[i]) }
+        return textOf(part)
+    }
+    private fn number() {
+        let from = this.at
+        let digits = fn() -> Int { var count = 0; while isDigit(this.peek()) { this.at += 1; count += 1 } return count }
+        if this.peek() == 45 { this.at += 1 }
+        let zero = this.peek() == 48
+        let whole = digits()
+        var fine = whole > 0 && !(zero && whole > 1)
+        if this.peek() == 46 { this.at += 1; fine = digits() > 0 && fine }
+        if this.peek() == 101 || this.peek() == 69 {
+            this.at += 1
+            if this.peek() == 43 || this.peek() == 45 { this.at += 1 }
+            fine = digits() > 0 && fine
+        }
+        if !fine || isLetter(this.peek()) || this.peek() == 46 { this.at = from; this.fail("this is not a number") }
+    }
+    // Whether another one follows, after the comma or in spite of a missing one.
+    private fn more(end: Int, begins: fn(Int) -> Bool, last: (Int, Int)) -> Bool {
+        this.space()
+        let c = this.peek()
+        if c == end { this.at += 1; return false }
+        if c == 44 {
+            let line = this.line
+            let column = this.at - this.start
+            this.at += 1
+            this.space()
+            if this.peek() == end { this.add(true, "no comma may stand before ${match end { 125 => "}", _ => "]" }}", line, column); this.at += 1; return false }
+            return true
+        }
+        if begins(c) { this.add(true, "a comma is missing before this", this.line, this.at - this.start); return true }
+        if c == 0 { this.at = 0; this.stopped = true; this.add(true, "this ${match end { 125 => "{", _ => "[" }} is not closed", last.0, last.1); return false }
+        this.fail("expected , or ${match end { 125 => "}", _ => "]" }}")
+        return false
+    }
+    private fn object(name: String, depth: Int) {
+        let open = (this.line, this.at - this.start)
+        this.at += 1
+        this.space()
+        if this.peek() == 125 { this.at += 1; return }
+        let known = collections.Map<String, Bool>()
+        while !this.stopped {
+            this.space()
+            let c = this.peek()
+            if c == 0 { this.stopped = true; this.add(true, "this { is not closed", open.0, open.1); return }
+            if c != 34 { this.fail(match isLetter(c) || c == 39 { true => "names need double quotes", false => "expected a name in double quotes" }); return }
+            let line = this.line
+            let column = this.at - this.start
+            let key = this.text(true)
+            if this.stopped { return }
+            if key != "" { if known.contains(key) { this.add(false, "${key} is there twice, only the last one counts", line, column) } known.set(key, true) }
+            this.space()
+            if this.peek() != 58 { this.fail("expected : after the name"); return }
+            this.at += 1
+            this.value(match key { "" => "?", _ => key }, name, depth + 1)
+            if this.stopped || !this.more(125, fn(c: Int) -> Bool { return c == 34 }, open) { return }
+        }
+    }
+    private fn list(name: String, owner: String, depth: Int) {
+        let open = (this.line, this.at - this.start)
+        this.at += 1
+        this.space()
+        if this.peek() == 93 { this.at += 1; return }
+        while !this.stopped {
+            this.value(name, owner, depth + 1)
+            if this.stopped || !this.more(93, fn(c: Int) -> Bool { return c == 34 || c == 123 || c == 91 || c == 45 || isDigit(c) || isLetter(c) }, open) { return }
+        }
+    }
+}
+fn table(item: Source, into: collections.Map<String, [service.Problem]>) {
+    if item.text.length > LARGE { return }
+    let reader = Json(item.text)
+    reader.read()
+    for problem in reader.problems { put(into, item.path, problem) }
+    let folder = path.parent(item.path)
+    let lower = strings.lower(item.path)
+    let level = strings.endsWith(lower, ".tmj") || strings.endsWith(lower, ".tsj")
+    let project = path.name(item.path) == "rook.json"
+    for text in reader.texts {
+        let named = level && (text.1 == "image" || text.1 == "source" && text.0 == "tilesets") || strings.endsWith(lower, ".ldtk") && text.1 == "relPath" ||
+            project && (text.1 == "entry" && text.0 == "" || text.0 == "dependencies" && strings.startsWith(text.2, "."))
+        if !named || disk.exists(match strings.startsWith(text.2, "/") { true => text.2, false => path.join(folder, text.2) }) { continue }
+        put(into, item.path, reader.lines.problem(project, match text.0 { "dependencies" => "there is no folder ${text.2}", _ => "there is no file ${text.2}" }, text.3, text.4))
+    }
+}
+
+private fn listed(text: String, file: String = "/none/a.json") -> String {
+    let found = nothing()
+    table(Source(file, text), found)
+    let lines: [String] = []
+    for problem in found.get(file) ?? [] { lines.push("${problem.line}:${problem.from}-${problem.to} ${problem.text}") }
+    return strings.join(lines, "; ")
+}
+test "finds mistakes in tables" {
+    let cases = [
+        ("{\"a\": [1, -2.5e3, true, null, \"é\\n\"], \"b\": {}}\n", ""),
+        ("", "0:0-1 the file is empty, write {} or []"),
+        ("{\"a\": 1,\n \"b\" 2}", "1:5-6 expected : after the name"),
+        ("[1 2,\n 3,]", "0:3-4 a comma is missing before this; 1:2-3 no comma may stand before ]"),
+        ("{\"a\": 1 \"b\": 2, \"a\": 3}", "0:8-11 a comma is missing before this; 0:16-19 a is there twice, only the last one counts"),
+        ("{\n\"a\": [1, 2\n", "1:5-6 this [ is not closed"),
+        ("{\"a\": 1", "0:0-1 this { is not closed"),
+        ("{a: 1}", "0:1-2 names need double quotes"),
+        ("[\"é\", wrong]", "0:6-11 wrong is not a value. Texts need double quotes"),
+        ("[\"a\n\"]", "0:1-3 the text has no end"),
+        ("[01]", "0:1-3 this is not a number"),
+        ("[\"a\\q\"]", "0:4-5 write \\\\ for a backslash"),
+        ("[1] 2", "0:4-5 nothing may follow after the end"),
+        ("// a\n{}", "0:0-1 JSON has no comments"),
+        ("{\"a\":", "0:4-5 the file ends too early")
+    ]
+    for item in cases { assert(listed(item.0) == item.1, "${item.0}: ${listed(item.0)}") }
+    assert(listed("{\"entry\": \"x.rook\", \"dependencies\": {\"a\": \"../a\", \"b\": \"^1\"}}", "/none/rook.json") ==
+        "0:10-18 there is no file x.rook; 0:42-48 there is no folder ../a", "the project")
+    assert(listed("{\"tilesets\": [{\"image\": \"a.png\"}], \"image\": 3}", "/none/a.tmj") == "0:24-31 there is no file a.png", "a level")
+}

@@ -621,6 +621,64 @@ def returns_to_games(w):
     assert w.session()["line_0"] == line - 1 and w.main.read_text() == PLAYED
 
 
+def content(w, files, *steps):
+    """Opens files and gives the lines of the panel with problems, which the F8 key goes through."""
+    for name, text in files.items():
+        path = w.project / "assets" / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(text)
+    w.play("ctrl p", "text=" + next(iter(files)), "enter", 40, *steps)
+
+
+SHADER = """import "tools.rksl"
+shader Fade {
+    uniform power: Float = 1
+    fn first() -> Float { return nope }
+    fragment fn main(input: SpriteInput) -> Vec4 {
+        return input.colour * power
+    }
+}
+"""
+
+
+def marks_shaders(w):
+    # F8 goes to a mistake, and what is typed there shows which one it was.
+    files = {"fade.rksl": SHADER, "tools.rksl": "module tools {\n    fn half(x: Float) -> Float { return x / 2 }\n}\n"}
+    content(w, files, "f8", "text=A", 30, "f8", "text=B", "ctrl s")
+    text = (w.project / "assets/fade.rksl").read_text()
+    assert "return Anope" in text and "Bcolour" in text, text
+
+
+def marks_tables(w):
+    content(w, {"data.json": '{"a": 1\n "b": [2,]}\n'}, "f8", "text=,", 60, "f8", "delete", "ctrl s")
+    assert json.loads((w.project / "assets/data.json").read_text()) == {"a": 1, "b": [2]}
+
+
+def marks_pages(w):
+    content(w, {"menu.ui": '<column>\n    <lable/>\n</column>\n', "menu.style": ".a { width: x }\n"}, "f8", 10, "text=X", "ctrl s")
+    text = (w.project / "assets/menu.ui").read_text() + (w.project / "assets/menu.style").read_text()
+    assert text.count("X") == 1, text
+
+
+def copies_from_broken_pages(w):
+    # The canvas still shows the last text that was fine, which is longer than the one there is now.
+    steps = ["ctrl e", 3, *click("mouse=1300,335"), "ctrl a", "text=%3C", 4, *click("mouse=580,337"), 4, "ctrl c", 4]
+    assert page(w, *steps)[0] == "<"
+
+
+def finds_templates(w):
+    # Without a program, the page takes the templates of its folder, so only the real mistake is left.
+    content(w, {"menu.ui": '<column>\n    <box/>\n    <lable/>\n</column>\n', "bits.ui": '<template name="box"><row/></template>\n'}, "f8", 10, "text=X", "ctrl s")
+    assert "<Xlable/>" in (w.project / "assets/menu.ui").read_text() or "X<lable/>" in (w.project / "assets/menu.ui").read_text(), (w.project / "assets/menu.ui").read_text()
+
+
+def completes_shaders(w):
+    files = {"fade.rksl": SHADER.replace("nope", "1").replace("colour", "color"), "tools.rksl": "module tools {\n    fn half(x: Float) -> Float { return x / 2 }\n}\n"}
+    content(w, files, "ctrl home", "down", "down", "down", "end", "left", "left", "text=%20+%20tools.ha", 40, "enter", "text=(1)", 40, "ctrl s")
+    text = (w.project / "assets/fade.rksl").read_text()
+    assert "return 1 + tools.half(1) }" in text, text
+
+
 def games(w):
     found = []
     for process in Path("/proc").glob("[0-9]*"):
@@ -641,7 +699,7 @@ def run(test):
 
 
 tests = [returns_to_games, shows_games_in_a_tab, shows_games_beside_the_files, survives_broken_games, looks_like_the_game, keeps_pages, changes_one_attribute, moves_elements, adds_elements, changes_styles, starts_pages, joins_text_and_picture, keeps_unsaved_pages, opens_broken_pages, changes_files_beside_brackets, survives_empty_lists, changes_found_text, keeps_the_palette_open, edits_lines, switches_files, goes_back, finds_again, saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
-         pauses_programs, debugs_new_code, stops_programs, completes, formats, jumps, paints, fills_and_undoes, places_things, moves_and_edits_things, types_fast, makes_levels, switches_to_text, keeps_unsaved_levels]
+         pauses_programs, debugs_new_code, stops_programs, completes, marks_shaders, marks_tables, marks_pages, copies_from_broken_pages, finds_templates, completes_shaders, formats, jumps, paints, fills_and_undoes, places_things, moves_and_edits_things, types_fast, makes_levels, switches_to_text, keeps_unsaved_levels]
 wanted = sys.argv[2:]
 with concurrent.futures.ThreadPoolExecutor(4) as pool:
     failures = [text for text in pool.map(run, [t for t in tests if not wanted or t.__name__ in wanted]) if text]

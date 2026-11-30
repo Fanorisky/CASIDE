@@ -1,0 +1,435 @@
+namespace hints
+// Names for shaders, pages and styles while typing, and what they mean.
+import collections
+import disk
+import game
+import game.shader as shader
+import panels
+import path
+import service
+import strings
+
+private const BUILTINS = "sample(image, uv) -> Vec4|The color of an image at a place from 0 to 1;textureSize(image) -> Vec2|The pixels of an image;" +
+    "transpose(m)|A matrix with rows and columns swapped;inverse(m)|The matrix that undoes m;determinant(m) -> Float|How much a matrix enlarges;" +
+    "select(condition, a, b)|a if the condition holds, otherwise b;sin(x)|Sine of an angle in radians;cos(x)|Cosine of an angle in radians;tan(x)|Tangent of an angle in radians;" +
+    "asin(x)|The angle with this sine;acos(x)|The angle with this cosine;atan(x)|The angle with this tangent;atan2(y, x)|The angle of a direction;" +
+    "exp(x)|e to the power of x;exp2(x)|2 to the power of x;log(x)|Natural logarithm;log2(x)|Logarithm of base 2;sqrt(x)|Square root;inverseSqrt(x)|1 / sqrt(x);pow(x, y)|x to the power of y;" +
+    "floor(x)|The whole number below;ceil(x)|The whole number above;round(x)|The nearest whole number;trunc(x)|Without the part behind the point;fract(x)|Only the part behind the point;mod(x, y)|What is left after dividing;" +
+    "saturate(x)|x between 0 and 1;clamp(x, low, high)|x between two limits;abs(x)|Without the sign;sign(x)|-1, 0 or 1;min(a, b)|The smaller one;max(a, b)|The larger one;" +
+    "ddx(x)|The change to the next pixel on the right;ddy(x)|The change to the next pixel below;fwidth(x)|The change between pixels, for smooth edges;" +
+    "length(v) -> Float|The length of a vector;normalize(v)|A vector of length 1;dot(a, b) -> Float|The dot product;distance(a, b) -> Float|The distance of two places;" +
+    "cross(a, b) -> Vec3|A vector at a right angle to both;reflect(v, normal)|v thrown back by a surface;refract(v, normal, ratio)|v bent by a surface;" +
+    "step(edge, x)|0 below the edge, otherwise 1;mix(a, b, t)|From a to b as t goes from 0 to 1;smoothstep(low, high, x)|A soft step from 0 to 1;" +
+    "atomicAdd(place, value) -> Int|Adds and gives back the old value;atomicMin(place, value) -> Int|Keeps the smaller one;atomicMax(place, value) -> Int|Keeps the larger one;" +
+    "atomicAnd(place, value) -> Int|Keeps common bits;atomicOr(place, value) -> Int|Joins bits;atomicXor(place, value) -> Int|Keeps different bits;atomicExchange(place, value) -> Int|Writes and gives back the old value;" +
+    "store(image, x, y, color)|Writes a pixel of an image;barrier()|Waits for the whole workgroup;float(x) -> Float|A whole number as a Float;int(x) -> Int|Without the part behind the point;" +
+    "assert(condition)|Fails a test;near(a, b, tolerance) -> Bool|Whether two values are almost equal, in tests"
+private const WORDS = "shader kernel module import as uniform varying shared buffer image option instance workgroup vertex fragment compute fn const let var struct return if else for in while break continue discard mut true false test engine"
+private const TYPES = "Float Int Bool Vec2 Vec3 Vec4 Mat2 Mat3 Mat4 Sampler2D SamplerCube SpriteVertex SpriteInput SurfaceVertex SurfaceInput ScreenInput Surface ComputeInput Channel Channel2 Channel3"
+private const MODULES = "noise color sdf easing"
+private const STATES = "hover press focus disabled checked first-child last-child odd even not"
+
+private fn fieldsOf(kind: String) -> String {
+    return match kind {
+        "SpriteVertex" => "position: Vec2,uv: Vec2,color: Vec4"
+        "SpriteInput" => "uv: Vec2,color: Vec4,position: Vec2,pixel: Vec4"
+        "SurfaceVertex" => "position: Vec3,normal: Vec3,uv: Vec2,local: Vec3"
+        "SurfaceInput" => "position: Vec3,normal: Vec3,uv: Vec2,eye: Vec3,surface: Surface"
+        "ScreenInput" => "uv: Vec2,position: Vec2,pixel: Vec4"
+        "ComputeInput" => "index: Int,x: Int,y: Int,z: Int,width: Int,height: Int,depth: Int,local: Int,group: Int,uv: Vec2"
+        "Surface" => "color: Vec3,alpha: Float,normal: Vec3,roughness: Float,metallic: Float,emission: Vec3"
+        "engine" => "time: Float,delta: Float,canvas: Vec2,instance: Int"
+        "Vec2" => "x: Float,y: Float,xy: Vec2,yx: Vec2"
+        "Vec3" => "x: Float,y: Float,z: Float,r: Float,g: Float,b: Float,xy: Vec2,xyz: Vec3,rgb: Vec3"
+        "Vec4" => "x: Float,y: Float,z: Float,w: Float,r: Float,g: Float,b: Float,a: Float,xy: Vec2,zw: Vec2,xyz: Vec3,rgb: Vec3,rgba: Vec4"
+        _ => ""
+    }
+}
+private fn indexOf(text: String, part: String) -> Int { return strings.indexOf(text, part) ?? -1 }
+private fn item(name: String, detail: String) -> service.Item { return service.Item(name, name, detail) }
+private fn within(list: String, name: String) -> Bool { return name != "" && strings.contains(" ${list} ", " ${name} ") }
+private fn isName(letter: String) -> Bool {
+    if letter == "" { return false }
+    let c = strings.codePoints(letter)[0]
+    return c >= 97 && c <= 122 || c >= 65 && c <= 90 || c >= 48 && c <= 57 || c == 95 || c > 127
+}
+
+// A declaration of a shader. Fields and variables have the function or the struct around them.
+class Symbol {
+    var name: String
+    var kind: String
+    var type: String
+    var detail: String
+    var line: Int
+    var column: Int
+    var note: String
+}
+private class Token { var text: String; var line: Int; var column: Int }
+private fn tokensOf(text: String) -> [Token] {
+    let result: [Token] = []
+    let lines = strings.split(text, "\n")
+    var hidden = false
+    for row in 0..lines.length {
+        let letters = strings.chars(lines[row])
+        var at = 0
+        while at < letters.length {
+            let next = match at + 1 < letters.length { true => letters[at + 1], false => "" }
+            if hidden { if letters[at] == "*" && next == "/" { hidden = false; at += 1 } at += 1; continue }
+            if letters[at] == "/" && next == "/" { break }
+            if letters[at] == "/" && next == "*" { hidden = true; at += 2; continue }
+            if letters[at] == " " || letters[at] == "\t" || letters[at] == "\r" { at += 1; continue }
+            let from = at
+            at += 1
+            if letters[from] == "\"" { while at < letters.length && letters[at] != "\"" { at += 1 } at += 1 }
+            else if isName(letters[from]) { while at < letters.length && isName(letters[at]) { at += 1 } }
+            result.push(Token(substring(lines[row], from, int(min(at, letters.length)) - from), row, from))
+        }
+    }
+    return result
+}
+
+class Shader {
+    var symbols: [Symbol] = []
+    // The modules by the names they have here, with "" as the file of those of RKSL.
+    var modules: [(String, String, String)] = []
+    var name: String = ""
+    constructor(text: String, file: String = "", open: fn(String) -> String = disk.read) {
+        let tokens = tokensOf(text)
+        let lines = strings.split(text, "\n")
+        let at = fn(i: Int) -> String { return match i >= 0 && i < tokens.length { true => tokens[i].text, false => "" } }
+        for i in 0..tokens.length {
+            let token = tokens[i]
+            let word = token.text
+            if word == "import" {
+                let library = !strings.startsWith(at(i + 1), "\"")
+                let place = match library { true => "", false => path.join(path.parent(file), strings.replace(at(i + 1), "\"", "")) }
+                let content = match library { true => shader.librarySource(at(i + 1)), false => open(place) }
+                var known = at(i + 1)
+                if !library { known = moduleOf(content) }
+                if at(i + 2) == "as" { known = at(i + 3) }
+                if known != "" { this.modules.push((known, place, content)) }
+                continue
+            }
+            if (word == "shader" || word == "module" || word == "kernel") && this.name == "" { this.name = at(i + 1); continue }
+            if i + 1 >= tokens.length || !isName(substring(at(i + 1), 0, 1)) && word != ":" { continue }
+            if within("fn struct uniform varying shared buffer option instance workgroup const let var for image", word) && at(i - 1) != "." {
+                var k = i + 1
+                if at(k) == "mut" { k += 1 }
+                let named = tokens[int(min(k, tokens.length - 1))]
+                if !isName(substring(named.text, 0, 1)) || within("fn let var", named.text) { continue }
+                var type = ""
+                if at(k + 1) == ":" { type = at(k + 2) }
+                else if at(k + 1) == "=" && at(k + 3) == "(" { type = this.resultOf(at(k + 2)) }
+                else if at(k + 1) == "=" && at(k + 3) == "." { type = this.fieldOf(at(k + 2), at(k + 4)) }
+                if word == "fn" { var j = k; while j < tokens.length && at(j) != "{" { if at(j) == "-" && at(j + 1) == ">" { type = at(j + 2) } j += 1 } }
+                this.symbols.push(Symbol(named.text, word, type, detailOf(lines[named.line]), named.line, named.column, noteOf(lines, named.line)))
+            } else if word == ":" && i > 0 && isName(substring(at(i - 1), 0, 1)) && !within("let var const uniform varying shared buffer option instance workgroup image mut", at(i - 2)) {
+                let named = tokens[i - 1]
+                this.symbols.push(Symbol(named.text, "field", at(i + 1), "${named.text}: ${at(i + 1)}", named.line, named.column, ""))
+            }
+        }
+    }
+    private fn resultOf(name: String) -> String {
+        if within(TYPES, name) { return name }
+        for symbol in this.symbols { if symbol.name == name { return match symbol.kind { "struct" => name, _ => symbol.type } } }
+        if name == "sample" { return "Vec4" }
+        return ""
+    }
+    private fn fieldOf(owner: String, name: String) -> String {
+        for part in strings.split(fieldsOf(this.typeAt(owner, 1000000)), ",") { if strings.startsWith(part, name + ": ") { return substring(part, name.length + 2, part.length - name.length - 2) } }
+        return ""
+    }
+    // The last declaration above the line decides.
+    fn typeAt(name: String, line: Int) -> String {
+        if name == "engine" { return name }
+        var type = ""
+        for symbol in this.symbols { if symbol.name == name && symbol.line <= line && symbol.type != "" { type = symbol.type } }
+        return type
+    }
+    fn find(name: String, line: Int) -> [Symbol] {
+        let result: [Symbol] = []
+        for symbol in this.symbols {
+            if symbol.name != name || symbol.line > line && (symbol.kind == "field" || symbol.kind == "let" || symbol.kind == "var" || symbol.kind == "for") { continue }
+            result.clear()
+            result.push(symbol)
+        }
+        return result
+    }
+}
+private fn moduleOf(text: String) -> String {
+    let tokens = tokensOf(text)
+    for i in 0..tokens.length - 1 { if tokens[i].text == "module" { return tokens[i + 1].text } }
+    return ""
+}
+private fn detailOf(line: String) -> String {
+    let text = strings.trim(line)
+    let end = indexOf(text, "{")
+    return match strings.contains(text, "fn ") && end > 0 { true => strings.trim(substring(text, 0, end)), false => text }
+}
+// The comments right above a line.
+private fn noteOf(lines: [String], line: Int) -> String {
+    var text = ""
+    var i = line - 1
+    while i >= 0 && strings.startsWith(strings.trim(lines[i]), "//") { let own = strings.trim(lines[i]); text = strings.trim(substring(own, 2, own.length - 2)) + match text { "" => "", _ => " " + text }; i -= 1 }
+    return text
+}
+private fn builtins() -> [(String, String, String)] {
+    let result: [(String, String, String)] = []
+    for line in strings.split(BUILTINS, ";") { let parts = strings.split(line, "|"); result.push((strings.split(parts[0], "(")[0], parts[0], parts[1])) }
+    return result
+}
+
+// The word before a dot, if the name at this place follows one.
+private fn ownerAt(line: String, column: Int) -> String {
+    if column < 1 || substring(line, column - 1, 1) != "." { return "" }
+    var at = column - 1
+    while at > 0 && isName(substring(line, at - 1, 1)) { at -= 1 }
+    return substring(line, at, column - 1 - at)
+}
+private fn before(text: String, line: Int, column: Int) -> String {
+    let lines = strings.split(text, "\n")
+    let kept: [String] = []
+    for i in 0..int(min(line, lines.length)) { kept.push(lines[i]) }
+    if line < lines.length { kept.push(substring(lines[line], 0, int(min(column, lines[line].length)))) }
+    return strings.join(kept, "\n")
+}
+
+fn shaderNames(text: String, file: String, line: Int, column: Int, open: fn(String) -> String) -> [service.Item] {
+    let result: [service.Item] = []
+    let seen = collections.Map<String, Bool>()
+    let add = fn(name: String, detail: String) { if !seen.contains(name) { seen.set(name, true); result.push(item(name, detail)) } }
+    let row = strings.split(text, "\n")[line]
+    if strings.trim(substring(row, 0, column)) == "import" { for name in strings.split(MODULES, " ") { add(name, "module of RKSL") } return result }
+    let own = Shader(text, file, open)
+    let owner = ownerAt(row, column)
+    if owner != "" {
+        for module in own.modules { if module.0 == owner { for symbol in Shader(module.2).symbols { if symbol.kind == "fn" || symbol.kind == "struct" || symbol.kind == "const" { add(symbol.name, symbol.detail) } } return result } }
+        let type = own.typeAt(owner, line)
+        for part in strings.split(fieldsOf(type), ",") { if part != "" { add(strings.split(part, ":")[0], part) } }
+        // The fields of a struct follow it until the next declaration.
+        var inside = false
+        for symbol in own.symbols {
+            if symbol.kind != "field" { inside = symbol.kind == "struct" && symbol.name == type && type != "" } else if inside { add(symbol.name, symbol.detail) }
+        }
+        return result
+    }
+    if column > 0 && substring(row, column - 1, 1) == "." { return result }
+    var i = own.symbols.length
+    while i > 0 {
+        i -= 1
+        let symbol = own.symbols[i]
+        if symbol.line == line && symbol.column == column || own.find(symbol.name, line).length == 0 { continue }
+        add(symbol.name, symbol.detail)
+    }
+    for module in own.modules { add(module.0, "module") }
+    for entry in builtins() { add(entry.0, entry.1) }
+    for name in strings.split(TYPES, " ") { add(name, "") }
+    for name in strings.split(WORDS, " ") { add(name, "") }
+    return result
+}
+private fn wordAt(row: String, column: Int) -> (String, Int) {
+    var from = int(min(column, row.length))
+    var to = from
+    while from > 0 && isName(substring(row, from - 1, 1)) { from -= 1 }
+    while to < row.length && isName(substring(row, to, 1)) { to += 1 }
+    return (substring(row, from, to - from), from)
+}
+// What a name of a shader means.
+fn explain(text: String, file: String, line: Int, column: Int, open: fn(String) -> String) -> String {
+    let row = strings.split(text, "\n")[line]
+    let word = wordAt(row, column)
+    if word.0 == "" { return "" }
+    let owner = ownerAt(row, word.1)
+    let own = Shader(text, file, open)
+    if owner != "" {
+        for module in own.modules { if module.0 == owner { for symbol in Shader(module.2).find(word.0, 1000000) { return told(symbol) } return "" } }
+        for part in strings.split(fieldsOf(own.typeAt(owner, line)), ",") { if strings.startsWith(part, word.0 + ":") { return part } }
+    }
+    for symbol in own.find(word.0, line) { return told(symbol) }
+    if owner != "" { return "" }
+    for entry in builtins() { if entry.0 == word.0 { return "${entry.1}\n${entry.2}" } }
+    return ""
+}
+private fn told(symbol: Symbol) -> String {
+    let detail = match symbol.kind == "field" || symbol.type == "" || strings.contains(symbol.detail, ":") { true => symbol.detail, false => "${symbol.detail}  : ${symbol.type}" }
+    return match symbol.note { "" => detail, _ => "${detail}\n${symbol.note}" }
+}
+fn define(text: String, file: String, line: Int, column: Int, open: fn(String) -> String) -> [service.Spot] {
+    let row = strings.split(text, "\n")[line]
+    let word = wordAt(row, column)
+    let own = Shader(text, file, open)
+    let owner = ownerAt(row, word.1)
+    for module in own.modules {
+        if module.1 == "" { continue }
+        if owner == "" && word.0 == module.0 || strings.startsWith(strings.trim(row), "import") && strings.contains(row, path.name(module.1)) { return [service.Spot(module.1, 0, 0)] }
+        if module.0 == owner { for symbol in Shader(module.2).find(word.0, 1000000) { return [service.Spot(module.1, symbol.line, symbol.column)] } }
+    }
+    for symbol in own.find(word.0, line) { return [service.Spot(file, symbol.line, symbol.column)] }
+    return []
+}
+fn outline(text: String) -> [service.Name] {
+    let result: [service.Name] = []
+    for symbol in Shader(text).symbols { if !within("field let var for", symbol.kind) { result.push(service.Name(symbol.name, symbol.kind, symbol.line, symbol.column)) } }
+    return result
+}
+
+// Pages
+private const EVENTS = "on-click on-hold on-change on-submit bind if each"
+
+// `templates` are texts of other files with templates and `sheets` those of the styles. `files` are the assets.
+fn pageNames(text: String, line: Int, column: Int, templates: [String], sheets: [String], files: [String]) -> [service.Item] {
+    let result: [service.Item] = []
+    let head = before(text, line, column)
+    let letters = strings.chars(head)
+    // The tag around the cursor, and whether that is in a value.
+    var open = -1
+    var quote = -1
+    var code = false
+    for i in 0..letters.length {
+        let c = letters[i]
+        if open < 0 { if c == "{" { code = true } else if c == "}" { code = false } else if c == "<" && !code { open = i; quote = -1 } }
+        else if c == "\"" { quote = match quote { -1 => i, _ => -1 } }
+        else if c == ">" && quote < 0 { open = -1 }
+    }
+    if open < 0 { return result }
+    let inside = substring(head, open + 1, head.length - open - 1)
+    if strings.startsWith(inside, "!") || strings.startsWith(inside, "?") { return result }
+    let tag = strings.split(strings.replace(strings.replace(inside, "\n", " "), "/", ""), " ")[0]
+    if quote < 0 {
+        if !strings.contains(inside, " ") && !strings.contains(inside, "\n") {
+            for name in panels.tags() { result.push(item(name, "")) }
+            result.push(item("template", ""))
+            for source in withText(text, templates) { for e in panels.Draft(source).roots { if e.tag == "template" { result.push(item(e.get("name"), "template")) } } }
+            return result
+        }
+        let given = strings.split(strings.replace(inside, "\n", " "), " ")
+        for name in panels.attributesOf(tag) {
+            var used = false
+            for part in given { used = used || strings.startsWith(part, name + "=") }
+            if !used { result.push(item(name, strings.join(panels.wordsOf(tag, name), " "))) }
+        }
+        for name in strings.split(EVENTS, " ") { if panels.takes(tag, name) != "" { result.push(item(name, "code between { and }")) } }
+        return result
+    }
+    var at = quote - 1
+    while at > 0 && (isName(letters[at - 1]) || letters[at - 1] == "-" || letters[at - 1] == ":") { at -= 1 }
+    let name = substring(head, at, quote - 1 - at)
+    if strings.contains(substring(head, quote, head.length - quote), "{") { return result }
+    if name == "class" { for word in classesIn(sheets) { result.push(item(word, "class")) } return result }
+    return valueNames(tag, name, files)
+}
+private fn withText(text: String, more: [String]) -> [String] { let all = [text]; for item in more { all.push(item) } return all }
+private fn valueNames(tag: String, name: String, files: [String]) -> [service.Item] {
+    let result: [service.Item] = []
+    for word in panels.wordsOf(tag, name) { result.push(item(word, "")) }
+    let ends = match name {
+        "src" => ".png .jpg .jpeg .webp .svg"
+        "image" => ".png .jpg .jpeg .webp .svg"
+        "cursor" => ".png .webp"
+        "font" => ".ttf .otf"
+        "click-sound" => ".wav .ogg .mp3"
+        "hover-sound" => ".wav .ogg .mp3"
+        _ => ""
+    }
+    if ends == "" { return result }
+    for file in files { for end in strings.split(ends, " ") { if strings.endsWith(strings.lower(file), end) { result.push(item(file, "")) } } }
+    return result
+}
+private fn classesIn(sheets: [String]) -> [String] {
+    let result: [String] = []
+    for text in sheets {
+        for token in marked(text, ".") { if !collections.contains(result, token) { result.push(token) } }
+    }
+    return result
+}
+// Names behind a sign, outside of values.
+private fn marked(text: String, sign: String) -> [String] {
+    let result: [String] = []
+    let letters = strings.chars(text)
+    var value = false
+    for i in 0..letters.length - 1 {
+        if letters[i] == ":" { value = true }
+        if letters[i] == "{" || letters[i] == "}" || letters[i] == ";" || letters[i] == "," || letters[i] == "\n" { value = false }
+        if letters[i] != sign || value || !isName(letters[i + 1]) || within("0 1 2 3 4 5 6 7 8 9", letters[i + 1]) { continue }
+        var to = i + 1
+        while to < letters.length && (isName(letters[to]) || letters[to] == "-") { to += 1 }
+        result.push(substring(text, i + 1, to - i - 1))
+    }
+    return result
+}
+
+fn styleNames(text: String, line: Int, column: Int, sheets: [String], files: [String]) -> [service.Item] {
+    let result: [service.Item] = []
+    let head = before(text, line, column)
+    let letters = strings.chars(head)
+    var start = 0
+    var depth = 0
+    var hidden = false
+    for i in 0..letters.length {
+        let next = match i + 1 < letters.length { true => letters[i + 1], false => "" }
+        if letters[i] == "/" && next == "*" { hidden = true }
+        if letters[i] == "/" && i > 0 && letters[i - 1] == "*" && hidden { hidden = false; start = i + 1; continue }
+        if hidden { continue }
+        if letters[i] == "{" { depth += 1; start = i + 1 }
+        if letters[i] == "}" { depth -= 1; start = i + 1 }
+        if letters[i] == ";" { start = i + 1 }
+    }
+    if hidden { return result }
+    let part = strings.trimStart(substring(head, start, head.length - start))
+    let sign = match head.length { 0 => "", _ => substring(head, head.length - 1, 1) }
+    if sign == "\$" {
+        for name in unique(withText(text, sheets), "\$") { result.push(item(name, "variable")) }
+        return result
+    }
+    if sign == "@" { for name in ["media", "keyframes", "mixin", "include"] { result.push(item(name, "")) } return result }
+    let colon = indexOf(part, ":")
+    if depth > 0 && colon > 0 && !strings.startsWith(part, "&") {
+        let name = strings.trim(substring(part, 0, colon))
+        if name == "transition" { for own in panels.attributesOf("label") { result.push(item(own, "")) } return result }
+        if name == "animation" { for source in withText(text, sheets) { let words = strings.split(strings.replace(source, "\n", " "), " "); for i in 0..words.length - 1 { if words[i] == "@keyframes" { result.push(item(strings.replace(words[i + 1], "{", ""), "@keyframes")) } } } return result }
+        return valueNames("row", name, files)
+    }
+    if colon >= 0 && sign == ":" { for name in strings.split(STATES, " ") { result.push(item(name, "state")) } return result }
+    if sign == "." { for name in unique(withText(text, sheets), ".") { result.push(item(name, "class")) } return result }
+    if depth > 0 { for name in panels.attributesOf("grid") { if !within("id class data tags", name) { result.push(item(name, strings.join(panels.wordsOf("grid", name), " "))) } } return result }
+    for name in panels.tags() { result.push(item(name, "element")) }
+    return result
+}
+private fn unique(texts: [String], sign: String) -> [String] {
+    let result: [String] = []
+    for text in texts { for name in marked(text, sign) { if !collections.contains(result, name) { result.push(name) } } }
+    return result
+}
+
+private fn namesOf(items: [service.Item]) -> String { let list: [String] = []; for one in items { list.push(one.text) } return strings.join(list, " ") }
+private fn none(file: String) -> String { return match path.name(file) { "m.rksl" => "// Tools.\nmodule m {\n    struct Cell { near: Float }\n    // Twice as much.\n    fn twice(x: Float) -> Float { return x * 2 }\n}", _ => "" } }
+test "names in shaders" {
+    window(20, 20, "names", 1)
+    let text = "import noise\nimport \"m.rksl\"\nshader A {\n    struct Spot { place: Vec2, size: Float }\n    // How strong it is.\n    uniform power: Float = 1\n" +
+        "    fragment fn main(input: SpriteInput) -> Vec4 {\n        let spot = Spot(input.uv, 1)\n        var c = input.color\n        x\n        let late = 1\n    }\n}"
+    let at = fn(words: String) -> String {
+        let now = strings.replace(text, "        x\n", "        ${words}\n")
+        return namesOf(shaderNames(now, "/a/b.rksl", 9, 8 + words.length, none))
+    }
+    assert(at("input.") == "uv color position pixel" && at("spot.") == "place size" && at("c.") == namesOf(shaderNames("shader A { uniform c: Vec4\nc.", "", 1, 2, none)), at("spot."))
+    assert(at("m.") == "Cell twice" && strings.contains(at("noise."), "fbm") && at("engine.") == "time delta canvas instance" && at("what.") == "", at("m."))
+    let all = " ${at("")} "
+    assert(strings.contains(all, " power ") && strings.contains(all, " smoothstep ") && strings.contains(all, " input ") && !strings.contains(all, " late "), all)
+    assert(explain(text, "/a/b.rksl", 5, 14, none) == "uniform power: Float = 1\nHow strong it is.", explain(text, "/a/b.rksl", 5, 14, none))
+    let used = strings.replace(text, "        x\n", "        m.twice(mix(1, 2, power))\n")
+    assert(explain(used, "/a/b.rksl", 9, 12, none) == "fn twice(x: Float) -> Float\nTwice as much.", explain(used, "/a/b.rksl", 9, 12, none))
+    assert(strings.startsWith(explain(used, "/a/b.rksl", 9, 17, none), "mix(a, b, t)"), "a function of RKSL")
+    let spot = define(used, "/a/b.rksl", 9, 12, none)[0]
+    assert(spot.file == "/a/m.rksl" && spot.line == 4 && spot.column == 7, "${spot.file} ${spot.line} ${spot.column}")
+    assert(define(used, "/a/b.rksl", 9, 28, none)[0].line == 5 && define(text, "/a/b.rksl", 1, 10, none)[0].file == "/a/m.rksl", "places")
+    assert(outline(text).length == 3, "${outline(text).length}")
+}
+test "names in pages and styles" {
+    let at = fn(text: String) -> String { return " ${namesOf(pageNames(text, 0, text.length, ["<template name=\"slot\"><row/></template>"], [".big { width: 0.5 }\n.a:hover, .b-c { }"], ["ui/a.png", "x.ttf"]))} " }
+    assert(strings.contains(at("<ro"), " row ") && strings.contains(at("<"), " slot ") && at("<row>text") == "  ", "tags")
+    assert(strings.contains(at("<row width=\"3\" "), " align-x ") && !strings.contains(at("<row width=\"3\" "), " width ") && strings.contains(at("<button "), " on-click "), "attributes")
+    assert(at("<row class=\"") == " big a b-c " && at("<image src=\"") == " ui/a.png " && at("<row align-x=\"") == " start center end stretch ", at("<row class=\""))
+    let style = fn(text: String) -> String { return " ${namesOf(styleNames(text, 0, text.length, ["\$ink: #fff; .z { }"], []))} " }
+    assert(strings.contains(style(".a { wi"), " width ") && style(".a { fill: \$") == " ink " && style(".a { items-x: ") == " start center end stretch ", style(".a { fill: \$"))
+    assert(strings.contains(style("bu"), " button ") && strings.contains(style("button:"), " hover ") && style(".a { } .") == " a z ", style(".a { } ."))
+}

@@ -1,4 +1,5 @@
 import core
+import checks
 import collections
 import crypto
 import debug
@@ -17,6 +18,7 @@ import game.text as fonts
 import game.ui as ui
 import game.ui.code as code
 import game.image as image
+import hints
 import inspector
 import level
 import look
@@ -63,6 +65,12 @@ class Shell extends App {
 
     // What the last completion knew, and for which word.
     private var known: [service.Item] = []
+    // The files of a game that were checked here, with the versions they had.
+    private var saved: Int = 0
+    private var waited: Float = 0
+    private var checkedFiles: [String] = []
+    private var checkedAs: collections.Map<String, String> = collections.Map<String, String>()
+    private var tables: collections.Map<String, [service.Problem]> = collections.Map<String, [service.Problem]>()
     private var knownPlace: code.Place = code.Place(-1, 0)
     private var asks: Int = 0
     // Seconds since the last change of the text, since the last look at the files and since anything happened.
@@ -214,6 +222,7 @@ class Shell extends App {
         return after
     }
     private fn refreshTree() {
+        this.saved += 1
         if this.project == "" { return }
         this.tree.entries = this.reread(this.project, this.tree.entries)
         this.tree.refresh()
@@ -451,6 +460,7 @@ class Shell extends App {
         }
         if this.sheets.length > 0 && this.sheets[this.current].path == file {
             this.area.goTo(line, column)
+            if this.paged() && this.area.visible { this.root.focus.focus(this.area) }
             if this.compact() { this.sheet = false }
         }
     }
@@ -515,6 +525,7 @@ class Shell extends App {
             Ok(modified) => {
                 sheet.modified = modified
                 sheet.stored = sheet.document.version
+                this.saved += 1
                 this.settle(sheet)
                 if this.session.stops.contains(sheet.path) { this.session.send(sheet.path, false) }
                 for other in this.sheets { if other.path != sheet.path { other.told = -1 } }
@@ -644,6 +655,74 @@ class Shell extends App {
             this.service.update(sheet.path, sheet.document.text())
         }
     }
+    // The text of an open file, or of the one on the disk.
+    private fn textOf(file: String) -> String {
+        for sheet in this.everything() { if sheet.path == file { return sheet.document.text() } }
+        return disk.read(file)
+    }
+    // Checks shaders, pages, styles and tables. A change can make other open files right or wrong.
+    private fn check() {
+        let shaders: [checks.Source] = []
+        var pages = false
+        var shading = ""
+        var paging = ""
+        for sheet in this.everything() {
+            let mark = "${sheet.path}:${sheet.document.version} "
+            if checks.isShader(sheet.path) { shading += mark; if this.sheetOf(sheet.path) >= 0 { shaders.push(checks.Source(sheet.path, sheet.document.text())) } }
+            if checks.isPage(sheet.path) || checks.isStyle(sheet.path) { paging += mark; pages = true; for b in this.studio.bookOf(sheet.path) { paging += strings.join(b.styleNames(), ",") + strings.join(b.pieceNames(), ",") } }
+        }
+        let old = (this.checkedAs.get("shaders") ?? "", this.checkedAs.get("pages") ?? "", this.checkedAs.get("tables") ?? "")
+        var listed = ""
+        for sheet in this.sheets { if checks.isTable(sheet.path) { listed += "${sheet.path}:${sheet.document.version} " } }
+        if old.0 == shading + "${this.saved}" && old.1 == paging + "${this.saved}" && old.2 == listed + "${this.saved}" { return }
+        let shaded = old.0 == shading + "${this.saved}"
+        let paged = old.1 == paging + "${this.saved}"
+        this.checkedAs.set("shaders", shading + "${this.saved}")
+        this.checkedAs.set("pages", paging + "${this.saved}")
+        this.checkedAs.set("tables", listed + "${this.saved}")
+        let found = checks.nothing()
+        let keep = fn(file: String) { match this.tables.get(file) { Some(list) => found.set(file, list), None => {} } }
+        if shaded { for file in this.tables.keys() { if checks.isShader(file) { keep(file) } } } else { checks.shaders(shaders, found) }
+        if paged { for file in this.tables.keys() { if checks.isPage(file) || checks.isStyle(file) { keep(file) } } }
+        else if pages {
+            let worn = collections.Map<String, Bool>()
+            for sheet in this.sheets {
+                if !checks.isPage(sheet.path) { continue }
+                let group = this.studio.groupOf(sheet, fn(file: String) -> String { return this.textOf(file) })
+                for name in group.names { worn.set(path.join(group.folder, name), true) }
+                checks.pages(group, found)
+            }
+            for sheet in this.sheets {
+                if checks.isStyle(sheet.path) && !worn.contains(sheet.path) { checks.sheet(this.studio.groupOf(sheet, fn(file: String) -> String { return this.textOf(file) }), found) }
+            }
+        }
+        for sheet in this.sheets {
+            if !checks.isTable(sheet.path) { continue }
+            let mark = "${sheet.document.version} ${this.saved}"
+            if (this.checkedAs.get(sheet.path) ?? "") == mark { keep(sheet.path); continue }
+            this.checkedAs.set(sheet.path, mark)
+            checks.table(checks.Source(sheet.path, sheet.document.text()), found)
+        }
+        this.tables = found
+        for file in this.checkedFiles { if !found.contains(file) { _ = this.problems.remove(file) } }
+        this.checkedFiles = found.keys()
+        for pair in found.items() { this.problems.set(pair.0, pair.1) }
+        this.collectNotes()
+    }
+    // The names that fit at a place of a file that is not Rook.
+    private fn namesAt(sheet: parts.Sheet, line: Int, column: Int) -> [service.Item] {
+        let text = sheet.document.text()
+        if checks.isShader(sheet.path) { return hints.shaderNames(text, sheet.path, line, column, fn(file: String) -> String { return this.textOf(file) }) }
+        if !checks.isPage(sheet.path) && !checks.isStyle(sheet.path) { return [] }
+        let group = this.studio.groupOf(sheet, fn(file: String) -> String { return this.textOf(file) })
+        let styles: [String] = []
+        let pages: [String] = []
+        for i in 1..group.names.length { if checks.isStyle(group.names[i]) { styles.push(group.texts[i]) } else { pages.push(group.texts[i]) } }
+        let files: [String] = []
+        for file in this.files { if strings.startsWith(file, group.folder + "/") { files.push(disk.inside(file, group.folder)) } }
+        if checks.isPage(sheet.path) { return hints.pageNames(text, line, column, pages, styles, files) }
+        return hints.styleNames(text, line, column, styles, files)
+    }
     private fn collectNotes() {
         let list: [parts.Note] = []
         for kind in [parts.ERROR, parts.WARNING] {
@@ -671,12 +750,14 @@ class Shell extends App {
         this.quiet = 0
         this.stale = true
         for sheet in this.here() {
-            if !strings.endsWith(sheet.path, ".rook") || this.service.state != "ready" { return }
+            let own = checks.isShader(sheet.path) || checks.isPage(sheet.path) || checks.isStyle(sheet.path)
+            if !own && (!strings.endsWith(sheet.path, ".rook") || this.service.state != "ready") { return }
             let document = sheet.document
             let caret = document.caret
             let start = document.wordStart()
             let line = document.line(caret.line)
-            let dot = start.column > 0 && substring(line, start.column - 1, 1) == "."
+            let sign = match start.column { 0 => "", _ => substring(line, start.column - 1, 1) }
+            let dot = sign == "." || own && !checks.isShader(sheet.path) && sign != "" && strings.contains("<\"\$:@", sign)
             if start == caret && !dot { this.known = []; return }
             if start == this.knownPlace && this.known.length > 0 { this.offer(); return }
             if this.knownPlace == start && this.asks > 0 { return }
@@ -689,6 +770,7 @@ class Shell extends App {
             let start = document.wordStart()
             this.knownPlace = start
             this.known = []
+            if !strings.endsWith(sheet.path, ".rook") { this.asks += 1; this.known = this.namesAt(sheet, start.line, start.column); this.offer(); return }
             this.tell()
             this.asks += 1
             let number = this.asks
@@ -718,6 +800,13 @@ class Shell extends App {
     }
     private fn jump(place: code.Place) {
         for sheet in this.here() {
+            if !strings.endsWith(sheet.path, ".rook") {
+                if !checks.isShader(sheet.path) { return }
+                let spots = hints.define(sheet.document.text(), sheet.path, place.line, place.column, fn(file: String) -> String { return this.textOf(file) })
+                if spots.length == 0 { this.say("Nothing is known about this name") }
+                for spot in spots { this.openAt(spot.file, spot.line, spot.column) }
+                return
+            }
             this.tell()
             this.service.define(sheet.path, place.line, place.column, fn(spots: [service.Spot]) {
                 if spots.length == 0 { this.say("Nothing is known about this name") }
@@ -727,6 +816,7 @@ class Shell extends App {
     }
     private fn format() {
         for sheet in this.here() {
+            if !strings.endsWith(sheet.path, ".rook") { this.say("Only Rook files can be formatted"); return }
             this.tell()
             let document = sheet.document
             this.service.format(sheet.path, fn(texts: [String]) {
@@ -919,13 +1009,15 @@ class Shell extends App {
     }
     private fn findName() {
         for sheet in this.here() {
-            this.tell()
-            this.service.names(sheet.path, fn(names: [service.Name]) {
+            let show = fn(names: [service.Name]) {
                 let hits: [parts.Hit] = []
                 for item in names { hits.push(parts.Hit(item.name, item.owner, "", fn() { this.openAt(sheet.path, item.line, item.column) }, "code")) }
                 this.palette.open("Go to a name in ${sheet.name}", hits)
                 this.root.focus.focus(this.palette.field)
-            })
+            }
+            if checks.isShader(sheet.path) { show(hints.outline(sheet.document.text())); continue }
+            this.tell()
+            this.service.names(sheet.path, show)
         }
     }
     private fn findRecent() {
@@ -952,8 +1044,23 @@ class Shell extends App {
         if notes.length == 0 { this.say("No problems in the open files"); return }
         var index = match direction > 0 { true => 0, false => notes.length - 1 }
         for sheet in this.here() {
+            // The nearest one in this file, then those of the other files.
             let caret = sheet.document.caret
-            for i in 0..notes.length { if notes[i].path == sheet.path && notes[i].line == caret.line && notes[i].from == caret.column { index = (i + direction + notes.length) % notes.length } }
+            var near = -1
+            var last = -1
+            for i in 0..notes.length {
+                if notes[i].path != sheet.path { continue }
+                last = i
+                let place = code.Place(notes[i].line, notes[i].from)
+                if direction > 0 && caret.isBefore(place) && (near < 0 || place.isBefore(code.Place(notes[near].line, notes[near].from))) { near = i }
+                if direction < 0 && place.isBefore(caret) && (near < 0 || code.Place(notes[near].line, notes[near].from).isBefore(place)) { near = i }
+            }
+            if near >= 0 { index = near } else if last >= 0 {
+                for i in 1..notes.length + 1 {
+                    let next = (last + i * direction + notes.length * 2) % notes.length
+                    if notes[next].path != sheet.path { index = next; break }
+                }
+            }
         }
         this.openAt(notes[index].path, notes[index].line, notes[index].from)
         this.say(notes[index].text, notes[index].kind == parts.ERROR)
@@ -1353,6 +1460,7 @@ class Shell extends App {
         this.area.jumped.connect(fn(place: code.Place) { this.jump(place) })
         this.area.asked.connect(fn(place: code.Place) {
             for sheet in this.here() {
+                if checks.isShader(sheet.path) { this.area.tip = hints.explain(sheet.document.text(), sheet.path, place.line, place.column, fn(file: String) -> String { return this.textOf(file) }) }
                 if !strings.endsWith(sheet.path, ".rook") { continue }
                 this.tell()
                 var valued = false
@@ -1627,6 +1735,8 @@ class Shell extends App {
             if this.recheck <= 0 || !this.runner.running() { this.recheck = 2; this.service.again(); this.missing = this.runner.running() && this.lacks() }
         }
         if this.stale && this.quiet > 0.25 { this.tell() }
+        this.waited += dt
+        if this.waited > 0.3 && this.quiet > 0.25 { this.waited = 0; this.check() }
         if !this.scanner.done && this.project != "" {
             this.scanner.step(3)
             if this.scanner.done {

@@ -493,7 +493,7 @@ class Book {
     }
     fn sources() -> [String] {
         let result: [String] = []
-        for key in this.outermost() { for e in this.at(key) { result.push(this.draft.source(e)) } }
+        for key in this.outermost() { for e in this.at(key) { result.push(this.whole.source(e)) } }
         return result
     }
     fn remove() {
