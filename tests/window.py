@@ -346,6 +346,14 @@ def edits_lines(w):
     assert w.main.read_text() == "two\none\none\nthree\n", w.main.read_text()
 
 
+def erases_where_the_cursor_is(w):
+    line = '    override fn update(dt: Float) {        \tif pressed("f11") { display.toggleFullscreen() }'
+    w.main.write_text(f"fn a() {{\n{line}\n        if b {{\n")
+    # In front of the "if", where the picture shows it.
+    w.play(*click("mouse=655,134"), "backspace", "backspace", "ctrl s")
+    assert w.main.read_text().splitlines()[1] == line.replace(" \t", ""), w.main.read_text()
+
+
 def switches_files(w):
     other = w.project / "src/other.rook"
     other.write_text("a\nb\n")
@@ -760,7 +768,7 @@ def run(test):
             return f"{test.__name__}:{error.__traceback__.tb_next.tb_lineno}: {error!r}"[:600]
 
 
-tests = [runs_menus, closes_the_side, returns_to_the_start, sorts_tabs, returns_to_games, shows_games_in_a_tab, shows_games_beside_the_files, survives_broken_games, looks_like_the_game, keeps_pages, changes_one_attribute, moves_elements, adds_elements, changes_styles, starts_pages, joins_text_and_picture, keeps_unsaved_pages, opens_broken_pages, changes_files_beside_brackets, survives_empty_lists, changes_found_text, keeps_the_palette_open, edits_lines, switches_files, goes_back, finds_again, saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
+tests = [runs_menus, closes_the_side, returns_to_the_start, sorts_tabs, returns_to_games, shows_games_in_a_tab, shows_games_beside_the_files, survives_broken_games, looks_like_the_game, keeps_pages, changes_one_attribute, moves_elements, adds_elements, changes_styles, starts_pages, joins_text_and_picture, keeps_unsaved_pages, opens_broken_pages, changes_files_beside_brackets, survives_empty_lists, changes_found_text, keeps_the_palette_open, edits_lines, erases_where_the_cursor_is, switches_files, goes_back, finds_again, saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
          pauses_programs, debugs_new_code, stops_programs, completes, marks_shaders, marks_tables, marks_pages, copies_from_broken_pages, finds_templates, completes_shaders, formats, jumps, paints, fills_and_undoes, places_things, moves_and_edits_things, types_fast, makes_levels, switches_to_text, keeps_unsaved_levels]
 wanted = sys.argv[2:]
 with concurrent.futures.ThreadPoolExecutor(4) as pool:
