@@ -749,6 +749,88 @@ def sorts_tabs(w):
     assert names == ["b.rook", "c.rook", "main.rook"] and session["current"] == 2, (names, session["current"])
 
 
+def export(w, *steps, **options):
+    return w.play(120, "ctrl shift b", 60, *steps, **options)
+
+
+def exports_for_linux(w):
+    w.main.write_text(MAIN)
+    export(w, "enter", 200)
+    made = w.project / "out/demo-linux"
+    assert subprocess.run([made / "demo"], input="", capture_output=True, text=True, timeout=30, env={"PATH": "/usr/bin:/bin"}).stdout == "hello\n"
+    assert w.session()["export"] == str(w.project / "out") and "castlevm" in w.session()["exported_0"]
+    # The files of the last export give way, but others stay until the answer.
+    w.main.write_text(MAIN.replace("hello", "again"))
+    export(w, "enter", 200)
+    assert subprocess.run([made / "demo"], input="", capture_output=True, text=True, timeout=30).stdout == "again\n"
+    (made / "notes.txt").write_text("mine")
+    export(w, "enter", 60, "escape", "enter", 5)
+    assert (made / "notes.txt").read_text() == "mine"
+    export(w, "enter", 60, "enter", 200)
+    assert not (made / "notes.txt").exists() and (made / "demo").exists()
+    assert [path.name for path in (w.project / "out").iterdir()] == ["demo-linux"]
+
+
+def keeps_the_last_export(w):
+    export(w, "enter", 200)
+    made = w.project / "out/demo-linux"
+    w.main.write_text(MAIN.replace('"hello"', "nothing"))
+    export(w, "enter", 120, "enter", 10)
+    session = w.session()
+    assert (session["line_0"], session["column_0"]) == (2, 10), session
+    assert [path.name for path in (w.project / "out").iterdir()] == ["demo-linux"] and (made / "demo").exists()
+
+
+def saves_before_exports(w):
+    w.play("text=//%20top", "enter", "ctrl shift b", 60, "enter", 200)
+    assert w.main.read_text() == "// top\n" + MAIN and (w.project / "out/demo-linux/demo").exists()
+
+
+def stops_exports(w):
+    slow = Path(w.data.parent, "slow")
+    slow.write_text(f'#!/bin/sh\nif [ "$1" = bundle ]; then mkdir -p "$4"; touch "$4/half"; sleep 60; fi\nexec {rook} "$@"\n')
+    slow.chmod(0o755)
+    w.environment["CASIDE_ROOK"] = str(slow)
+    export(w, "enter", 60, "enter", 10)
+    assert (w.project / "out").exists() and not list((w.project / "out").iterdir())
+    (w.project / "out").rmdir()
+    (w.project / "out").write_text("a file")
+    export(w, "enter", 30)
+    assert (w.project / "out").read_text() == "a file"
+
+
+def names_missing_tools(w):
+    w.environment["ROOK_PLATFORM_TOOLS"] = str(tools(w, "MISSING  Web runtime: get it", 1))
+    export(w, "right", 5, "enter", 60)
+    assert not (w.project / "out").exists()
+
+
+def tools(w, line, status):
+    folder = w.data.parent / "tools"
+    folder.mkdir()
+    tool = folder / "rook-platform-web"
+    tool.write_text(f"""#!/usr/bin/env python3
+import json, pathlib, sys
+if sys.argv[1] == "doctor":
+    print({line!r}); sys.exit({status})
+project = json.loads((pathlib.Path(sys.argv[2]) / "project.json").read_text())
+output = pathlib.Path(project["output"])
+output.mkdir()
+(output / "index.html").write_text(str(project["release"]))
+""")
+    tool.chmod(0o755)
+    return folder
+
+
+def exports_for_the_web(w):
+    w.environment["ROOK_PLATFORM_TOOLS"] = str(tools(w, "ok       Web runtime: here", 0))
+    export(w, "right", 5, "enter", 120)
+    made = w.project / "out/demo-web/index.html"
+    assert made.read_text() == "True"
+    export(w, "tab", "tab", "tab", "tab", "enter", "tab", "tab", "enter", 120)
+    assert made.read_text() == "False" and w.session()["exportKind"] == 1
+
+
 def games(w):
     found = []
     for process in Path("/proc").glob("[0-9]*"):
@@ -768,7 +850,7 @@ def run(test):
             return f"{test.__name__}:{error.__traceback__.tb_next.tb_lineno}: {error!r}"[:600]
 
 
-tests = [runs_menus, closes_the_side, returns_to_the_start, sorts_tabs, returns_to_games, shows_games_in_a_tab, shows_games_beside_the_files, survives_broken_games, looks_like_the_game, keeps_pages, changes_one_attribute, moves_elements, adds_elements, changes_styles, starts_pages, joins_text_and_picture, keeps_unsaved_pages, opens_broken_pages, changes_files_beside_brackets, survives_empty_lists, changes_found_text, keeps_the_palette_open, edits_lines, erases_where_the_cursor_is, switches_files, goes_back, finds_again, saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
+tests = [exports_for_linux, keeps_the_last_export, saves_before_exports, stops_exports, names_missing_tools, exports_for_the_web, runs_menus, closes_the_side, returns_to_the_start, sorts_tabs, returns_to_games, shows_games_in_a_tab, shows_games_beside_the_files, survives_broken_games, looks_like_the_game, keeps_pages, changes_one_attribute, moves_elements, adds_elements, changes_styles, starts_pages, joins_text_and_picture, keeps_unsaved_pages, opens_broken_pages, changes_files_beside_brackets, survives_empty_lists, changes_found_text, keeps_the_palette_open, edits_lines, erases_where_the_cursor_is, switches_files, goes_back, finds_again, saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
          pauses_programs, debugs_new_code, stops_programs, completes, marks_shaders, marks_tables, marks_pages, copies_from_broken_pages, finds_templates, completes_shaders, formats, jumps, paints, fills_and_undoes, places_things, moves_and_edits_things, types_fast, makes_levels, switches_to_text, keeps_unsaved_levels]
 wanted = sys.argv[2:]
 with concurrent.futures.ThreadPoolExecutor(4) as pool:

@@ -7,6 +7,7 @@ import bytes
 import encoding
 import disk
 import env
+import export
 import fs
 import game
 import game.display as display
@@ -109,6 +110,7 @@ class Shell extends App {
     private var options: parts.Menu
     private var ask: parts.Ask
     private var bar: parts.FindBar
+    private var exporter: export.Exporter
     private var stage: stage.Stage
     private var inspector: inspector.Inspector
     private var inspectorEdge: parts.Edge
@@ -167,6 +169,7 @@ class Shell extends App {
         this.options = parts.Menu(style)
         this.ask = parts.Ask(style)
         this.bar = parts.FindBar(style, this.area.document)
+        this.exporter = export.Exporter(style)
         this.stage = stage.Stage(style)
         this.inspector = inspector.Inspector(style)
         this.inspectorEdge = parts.Edge(style, true)
@@ -246,14 +249,15 @@ class Shell extends App {
         this.tree.refresh()
         this.scanner = disk.Scanner(this.project)
     }
-    private fn chooseFolder(folder: String) {
-        let hits = [parts.Hit("Open this folder", folder, "", fn() { this.openProject(folder) }, "check")]
+    private fn chooseFolder(folder: String) { this.pickFolder("Open a folder", "Open this folder", folder, fn(place: String) { this.openProject(place) }) }
+    private fn pickFolder(title: String, choice: String, folder: String, done: fn(String)) {
+        let hits = [parts.Hit(choice, folder, "", fn() { done(folder) }, "check")]
         let above = path.parent(folder)
-        if above != "" && above != folder { hits.push(parts.Hit("..", above, "", fn() { this.chooseFolder(above) }, "folder")) }
+        if above != "" && above != folder { hits.push(parts.Hit("..", above, "", fn() { this.pickFolder(title, choice, above, done) }, "folder")) }
         for entry in this.read(folder) {
-            if entry.folder && !strings.startsWith(entry.name, ".") { hits.push(parts.Hit(entry.name, "", "", fn() { this.chooseFolder(entry.path) }, "folder")) }
+            if entry.folder && !strings.startsWith(entry.name, ".") { hits.push(parts.Hit(entry.name, "", "", fn() { this.pickFolder(title, choice, entry.path, done) }, "folder")) }
         }
-        this.palette.open("Open a folder: ${path.name(folder)}", hits)
+        this.palette.open("${title}: ${path.name(folder)}", hits)
         this.root.focus.focus(this.palette.field)
     }
     private fn home() -> String {
@@ -271,6 +275,7 @@ class Shell extends App {
     // Ends everything that belongs to the project. Text that is not saved comes back with it.
     private fn leave() {
         this.keep()
+        this.exporter.drop()
         this.runner.stop()
         if this.pane.filling { this.fill(false) }
         this.pane.close()
@@ -929,6 +934,15 @@ class Shell extends App {
     }
 
     private fn restart() { this.start(this.session.on) }
+    private fn exportGame() {
+        if system.mobile() { this.say("Exporting needs the compiler, which phones do not have yet", true); return }
+        if this.project == "" { return }
+        this.exporter.open()
+        this.root.focus.focus(this.exporter)
+    }
+    private fn exportTo(folder: String) {
+        this.pickFolder("Export into", "Export into this folder", folder, fn(place: String) { this.exporter.base = place; this.exportGame() })
+    }
 
     // Debugging
     private fn go() { if this.session.paused { this.step("c") } else if this.session.on { this.say("The program runs already. Shift F5 stops it.") } else { this.start(true) } }
@@ -1250,6 +1264,7 @@ class Shell extends App {
                 entry("Run without the debugger", "Ctrl F5", can, fn() { this.start() }),
                 entry("Start again", "Ctrl Shift F5", can && runs, fn() { this.restart() }),
                 entry("Stop the program", "Shift F5", runs, fn() { this.halt() }),
+                entry("Export…", "Ctrl Shift B", can, fn() { this.exportGame() }, true),
                 entry(match still { true => "Continue", false => "Pause" }, "F6", this.session.on, fn() { this.hold() }, true),
                 entry("Next line", "F10", still, fn() { this.step("n") }),
                 entry("Into the function", "F11", still, fn() { this.step("s") }),
@@ -1349,7 +1364,7 @@ class Shell extends App {
     // Text that is not saved yet also stays, so closing the window never loses it.
     private fn keep() {
         if this.project == "" { return }
-        var state = "${this.current} ${this.pane.where} ${this.pane.known} ${this.pane.format} ${this.pane.share}"
+        var state = "${this.current} ${this.pane.where} ${this.pane.known} ${this.pane.format} ${this.pane.share} ${this.exporter.base} ${this.exporter.chosen} ${this.exporter.fast} ${strings.join(this.exporter.made, " ")}"
         for sheet in this.everything() { for item in sheet.level { state += " ${item.version}" } state += " ${sheet.path} ${sheet.document.version} ${sheet.stored} ${sheet.document.caret.line} ${sheet.document.caret.column}" }
         var stops = ""
         for pair in this.session.stops.items() { for stop in pair.1 { stops += "${stop.line}\t${pair.0}\n" } }
@@ -1380,6 +1395,10 @@ class Shell extends App {
             count += 1
         }
         data.setInt("loose", count)
+        data.setString("export", this.exporter.base)
+        data.setInt("exportKind", this.exporter.chosen)
+        data.setBool("exportFast", this.exporter.fast)
+        for i in 0..this.exporter.made.length { data.setString("exported_${i}", this.exporter.made[i]) }
         _ = data.save()
         data.close()
     }
@@ -1387,6 +1406,11 @@ class Shell extends App {
         let data = this.record()
         _ = data.load()
         let wanted = data.getInt("current", 0)
+        this.exporter.project = this.project
+        this.exporter.base = data.getString("export", path.join(this.project, "out"))
+        this.exporter.chosen = int(clamp(data.getInt("exportKind", 0), 0, this.exporter.kinds.length - 1))
+        this.exporter.fast = data.getBool("exportFast", false)
+        for i in 0..this.exporter.made.length { this.exporter.made[i] = data.getString("exported_${i}", "") }
         this.pane.where = data.getString("where", "tab")
         this.pane.known = data.getBool("played", false)
         this.pane.format = int(clamp(data.getInt("size", 0), 0, play.sizes().length - 1))
@@ -1482,7 +1506,7 @@ class Shell extends App {
 
         let controls: [ui.Control] = [this.welcome, this.area, this.stage, this.inspector, this.inspectorEdge, this.trail, this.tabs, this.bar, this.panelEdge, this.pages, this.notes, this.output, this.results, this.calls, this.values, this.callsEdge,
             this.wanted, this.shut, this.tree, this.add, this.sideEdge, this.menu, this.finder, this.play, this.modeTool, this.bug, this.onward, this.over, this.into, this.out, this.stop, this.panelTool,
-            this.more, this.titles, this.palette, this.options, this.ask]
+            this.more, this.titles, this.exporter, this.palette, this.options, this.ask]
         for control in controls {
             // Popups lie above everything.
             if control == this.wanted { for other in this.studio.controls() { this.root.add(other) } for other in this.pane.controls() { this.root.add(other) } }
@@ -1498,6 +1522,19 @@ class Shell extends App {
     }
     private fn wire() {
         this.studio.wire()
+        this.exporter.tool = this.tool()
+        this.exporter.closed.connect(fn(on: Bool) { this.focusPage() })
+        this.exporter.wrote.connect(fn(line: (String, Bool)) { this.output.write(line.0, match line.1 { true => this.look.colors.error, false => this.look.colors.text }) })
+        this.exporter.told.connect(fn(news: (String, Bool)) { this.say(news.0, news.1) })
+        this.exporter.copied.connect(fn(text: String) { if system.setClipboard(text) { this.say("Copied") } })
+        this.exporter.ready = fn() -> Bool { this.storeAll(); for sheet in this.sheets { if sheet.dirty() { return false } } return true }
+        this.exporter.browse = fn() { this.exporter.visible = false; this.exportTo(match disk.isFolder(this.exporter.base) { true => this.exporter.base, false => this.home() }) }
+        this.exporter.follow = fn(line: String) { this.page(1); this.follow(line) }
+        this.exporter.ask = fn(title: String, text: String, run: fn()) {
+            this.exporter.visible = false
+            this.ask.open(title, text, [parts.Choice("Replace", fn(value: String) { this.exportGame(); run() }), parts.Choice("Cancel", fn(value: String) { this.exportGame() })], true)
+            this.root.focus.focus(this.ask)
+        }
         this.studio.focus = fn(control: ui.Control) { this.root.focus.focus(control) }
         this.studio.fetch = fn(file: String) -> [parts.Sheet] { return this.fetch(file) }
         this.studio.say = fn(text: String) { this.say(text, true) }
@@ -1653,7 +1690,7 @@ class Shell extends App {
         })
     }
 
-    private fn covers() -> [ui.Control] { let list: [ui.Control] = [this.studio.picker, this.palette, this.options, this.ask]; return list }
+    private fn covers() -> [ui.Control] { let list: [ui.Control] = [this.studio.picker, this.exporter, this.palette, this.options, this.ask]; return list }
     private fn compact() -> Bool { return canvasWidth() < 900 }
     private fn arrange() {
         let safe = display.safeArea()
@@ -1817,7 +1854,7 @@ class Shell extends App {
         this.focusPage()
     }
     private fn keys() {
-        if this.palette.visible || this.ask.visible || this.options.visible || this.studio.picker.visible { return }
+        if this.exporter.visible || this.palette.visible || this.ask.visible || this.options.visible || this.studio.picker.visible { return }
         let shift = input.modifier("shift")
         let ctrl = (input.modifier("ctrl") || input.modifier("gui")) && !down("right alt")
         let alt = input.modifier("alt") && !down("right alt")
@@ -1867,6 +1904,7 @@ class Shell extends App {
             if pressed("f") { this.findEverywhere() }
             if pressed("e") { this.focusFiles() }
             if pressed("i") { this.format() }
+            if pressed("b") { this.exportGame() }
             if pressed("m") { this.page(0) }
             if pressed("u") { this.page(1) }
             if pressed("y") { this.page(3) }
@@ -1896,7 +1934,7 @@ class Shell extends App {
     // The system keeps the last shape, so it only hears about changes.
     private fn point() {
         var next = "default"
-        let free = !this.palette.visible && !this.ask.visible && !this.options.visible && !this.studio.picker.visible
+        let free = !this.exporter.visible && !this.palette.visible && !this.ask.visible && !this.options.visible && !this.studio.picker.visible
         if free && this.pane.points() { this.pane.cursor(); this.shape = ""; return }
         if !free {
             for field in [this.palette.field, this.ask.field] { if field.visible && field.hovered { next = "text" } }
@@ -1914,6 +1952,7 @@ class Shell extends App {
         this.checked += dt
         this.service.poll()
         this.runner.poll()
+        this.exporter.step()
         // A program without a window only has its output.
         if this.wordy && this.pane.waited() > 1 && !this.pane.open { this.wordy = false; this.page(1) }
         for sheet in this.sheets { this.settle(sheet) }
@@ -1972,10 +2011,10 @@ class Shell extends App {
         this.saving = 0
         this.keys()
         this.root.update()
-        this.pane.step(dt, !this.palette.visible && !this.ask.visible && !this.options.visible && !this.studio.picker.visible)
+        this.pane.step(dt, !this.exporter.visible && !this.palette.visible && !this.ask.visible && !this.options.visible && !this.studio.picker.visible)
         // After the page took the letters of this frame.
         if this.saving == 1 { this.save() } else if this.saving == 2 { this.storeAll() }
-        this.titles.follow(this.options, !this.palette.visible && !this.ask.visible && !this.studio.picker.visible && !this.pane.holds())
+        this.titles.follow(this.options, !this.exporter.visible && !this.palette.visible && !this.ask.visible && !this.studio.picker.visible && !this.pane.holds())
         this.useStarts()
         this.useZones()
         this.name()
@@ -1992,12 +2031,13 @@ class Shell extends App {
         if moved { this.idle = 0 }
         this.idle += dt
         if this.idle > 1 && this.pane.phase != "starting" && !this.pane.live() && this.scanner.done && this.search.done {
-            display.rest(match this.runner.running() || this.service.busy() || this.stale { true => 0.03, false => 0.2 })
+            display.rest(match this.runner.running() || this.exporter.busy() || this.service.busy() || this.stale { true => 0.03, false => 0.2 })
         }
     }
     override fn shutdown() {
         this.keep()
         this.keepPreferences()
+        this.exporter.drop()
         this.runner.stop()
         this.pane.close()
         this.service.stop()

@@ -50,7 +50,7 @@ fn inside(file: String, folder: String) -> String {
 }
 
 private fn skipped(name: String) -> Bool {
-    return strings.startsWith(name, ".") || name == "build" || name == "dist" || name == "node_modules" || strings.endsWith(name, ".caside-new")
+    return strings.startsWith(name, ".") || name == "build" || name == "dist" || name == "node_modules" || strings.endsWith(name, ".caside-new") || strings.endsWith(name, ".caside-old")
 }
 
 // Finds all files of a project, a few milliseconds at a time.
@@ -65,7 +65,7 @@ class Scanner {
         while this.folders.length > 0 && this.files.length < 50000 && time.monotonicMillis() < until {
             let folder = this.folders.pop()
             for name in match fs.list(folder) { Ok(names) => names, Err(_) => [] } {
-                if skipped(name) { continue }
+                if skipped(name) || folder == this.root && name == "out" { continue }
                 let full = path.join(folder, name)
                 if isFolder(full) { this.folders.push(full) } else { this.files.push(full) }
             }

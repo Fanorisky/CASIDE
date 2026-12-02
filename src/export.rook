@@ -1,0 +1,431 @@
+namespace export
+// Turns the project into files for players.
+import core
+import disk
+import env
+import fs
+import game
+import game.events as events
+import game.graphics as gfx
+import json
+import look
+import parts
+import path
+import process
+import service
+import strings
+import time
+
+const LINUX = 0
+const WEB = 1
+
+// A tool that is not installed, and how to get it.
+class Lack {
+    var name: String
+    var hint: String
+}
+class Kind {
+    var id: String
+    var name: String
+    var icon: String
+    var known: Bool = false
+    var lacks: [Lack] = []
+}
+class Button {
+    var box: Box
+    var name: String
+    var run: fn()
+    // 0 is quiet, 1 is the main one, 2 is chosen and 3 is a card.
+    var tone: Int = 0
+}
+
+private fn files(folder: String, before: String, found: [(String, Int)]) {
+    match fs.list(folder) {
+        Ok(names) => {
+            for name in names {
+                let full = path.join(folder, name)
+                if disk.isFolder(full) { files(full, before + name + "/", found) }
+                else { found.push((before + name, match fs.info(full) { Ok(info) => info.size, Err(_) => 0 })) }
+            }
+        }
+        Err(_) => {}
+    }
+}
+// The files of a folder with their sizes.
+fn contents(folder: String) -> [(String, Int)] {
+    let found: [(String, Int)] = []
+    files(folder, "", found)
+    return found
+}
+fn listOf(folder: String) -> String {
+    let names: [String] = []
+    for file in contents(folder) { names.push(file.0) }
+    return strings.join(names, "\n")
+}
+fn sizeText(size: Int) -> String {
+    if size < 1000000 { return "${int(size / 1000.0 + 0.5)} kB" }
+    let tenths = int(size / 100000.0 + 0.5)
+    return "${int(tenths / 10)}.${tenths % 10} MB"
+}
+// Whether a C compiler is there, which machine code needs.
+fn compiles() -> Bool {
+    for pair in [("CC", "cc"), ("CXX", "c++")] {
+        if (env.get(pair.0) ?? "") != "" { continue }
+        var there = false
+        for folder in strings.split(env.get("PATH") ?? "", ":") { if folder != "" && disk.exists(path.join(folder, pair.1)) { there = true } }
+        if !there { return false }
+    }
+    return true
+}
+
+class Exporter extends parts.Part {
+    var kinds: [Kind] = [Kind("linux", "Linux", "screens"), Kind("web", "Web", "globe")]
+    var tool: String = "rook"
+    var project: String = ""
+    // The folder that holds what is made, and the files that were made there.
+    var base: String = ""
+    var made: [String] = ["", ""]
+    var chosen: Int = 0
+    var fast: Bool = false
+    var release: Bool = true
+    var runner: service.Runner = service.Runner()
+    var trial: service.Runner = service.Runner()
+    var closed: events.Signal<Bool> = events.Signal<Bool>()
+    // Lines for the output, and whether they are errors.
+    var wrote: events.Signal<(String, Bool)> = events.Signal<(String, Bool)>()
+    var copied: events.Signal<String> = events.Signal<String>()
+    var told: events.Signal<(String, Bool)> = events.Signal<(String, Bool)>()
+    // Saves all files, and says whether that worked.
+    var ready: fn() -> Bool = fn() -> Bool { return true }
+    var ask: fn(String, String, fn()) = fn(title: String, text: String, run: fn()) {}
+    var browse: fn() = fn() {}
+    var follow: fn(String) = fn(line: String) {}
+    private var doctor: service.Runner = service.Runner()
+    private var asked: Int = 0
+    private var building: Int = -1
+    private var began: Int = 0
+    private var took: Int = 0
+    private var latest: String = ""
+    private var fault: String = ""
+    private var target: String = ""
+    // "", "working", "done" or "failed", and for which kind.
+    private var phase: String = ""
+    private var phaseOf: Int = 0
+    private var size: Int = 0
+    private var current: Int = -1
+    private var waiting: Bool = false
+    private var opened: [process.Process] = []
+
+    constructor(style: look.Look) {
+        super(style)
+        this.visible = false
+        this.modal = true
+        this.focusable = true
+        this.runner.lines.connect(fn(line: (String, Bool)) {
+            let bad = strings.contains(line.0, "error")
+            if strings.trim(line.0) != "" { this.latest = strings.trim(line.0) }
+            if bad && this.fault == "" || line.1 && this.fault == "" && strings.trim(line.0) != "" { this.fault = strings.trim(line.0) }
+            this.wrote.emit((line.0, bad))
+        })
+        this.runner.ended.connect(fn(status: Int) { this.finish(status) })
+        this.doctor.lines.connect(fn(line: (String, Bool)) {
+            if !strings.startsWith(line.0, "MISSING  ") { return }
+            let text = substring(line.0, 9, line.0.length - 9)
+            let at = strings.indexOf(text, ": ") ?? text.length - 2
+            this.kinds[this.asked].lacks.push(Lack(substring(text, 0, at), substring(text, at + 2, text.length - at - 2)))
+        })
+        this.doctor.ended.connect(fn(status: Int) {
+            let kind = this.kinds[this.asked]
+            if status != 0 && kind.lacks.length == 0 { kind.lacks.push(Lack("${kind.name} tools", "run `rook doctor ${kind.id}` to see why")) }
+            kind.known = true
+        })
+        this.trial.lines.connect(fn(line: (String, Bool)) { this.wrote.emit((line.0, strings.contains(line.0, "error"))) })
+        this.trial.ended.connect(fn(status: Int) {
+            if status != 0 { this.told.emit(("The game ended with status ${status}. The output says more.", true)) }
+        })
+    }
+
+    fn name() -> String {
+        match json.parse(disk.read(path.join(this.project, "rook.json"))) {
+            Ok(value) => {
+                match value {
+                    Object(fields) => { match fields.get("name") { Some(field) => { match field { Text(name) => { return name }, _ => {} } }, None => {} } }
+                    _ => {}
+                }
+            }
+            Err(_) => {}
+        }
+        return path.name(this.project)
+    }
+    private fn targetOf(kind: Int) -> String { return path.join(this.base, "${this.name()}-${this.kinds[kind].id}") }
+    fn busy() -> Bool { return this.working() || this.doctor.running() || this.trial.running() }
+    fn working() -> Bool { return this.runner.running() }
+    fn open() {
+        this.visible = true
+        this.waiting = true
+        this.current = -1
+        if !this.working() && this.phase != "" && !(this.phase == "done" && disk.exists(this.target)) { this.phase = "" }
+        this.kinds[LINUX].known = true
+        this.look2()
+    }
+    private fn look2() {
+        this.asked = WEB
+        this.kinds[WEB].known = false
+        this.kinds[WEB].lacks.clear()
+        match this.doctor.start(this.tool, ["doctor", "web"], this.project) {
+            Ok(_) => {}
+            Err(message) => { this.kinds[WEB].lacks.push(Lack("Rook", message)); this.kinds[WEB].known = true }
+        }
+    }
+    fn hide() { if this.phase == "failed" { this.phase = "" } this.visible = false; this.closed.emit(true) }
+    // Ends everything when the project closes.
+    fn drop() {
+        this.halt()
+        this.doctor.stop()
+        this.trial.stop()
+        this.phase = ""
+        this.visible = false
+    }
+    fn halt() {
+        if !this.working() { return }
+        this.runner.stop()
+        _ = disk.erase(this.target + ".caside-new")
+        this.phase = ""
+        this.wrote.emit(("Export stopped", false))
+    }
+
+    // Making it
+    fn begin() {
+        if this.working() || !this.kinds[this.chosen].known || this.kinds[this.chosen].lacks.length > 0 { return }
+        let target = this.targetOf(this.chosen)
+        if target == this.project || strings.startsWith(this.project, target + "/") { this.fail("The project itself lies in ${target}"); return }
+        if disk.exists(target) {
+            let now = match disk.isFolder(target) { true => listOf(target), false => "?" }
+            if now != "" && this.made[this.chosen] != target + "\n" + now {
+                this.ask("Replace everything in ${path.name(target)}?", "${target} has files that no export made", fn() { this.make(target) })
+                return
+            }
+        }
+        this.make(target)
+    }
+    private fn fail(text: String) {
+        this.phase = "failed"
+        this.phaseOf = this.chosen
+        this.fault = text
+        this.wrote.emit((text, true))
+        this.told.emit(("Export failed: ${text}", true))
+    }
+    private fn make(target: String) {
+        if !this.ready() { this.fail("A file could not be saved"); return }
+        this.target = target
+        this.building = this.chosen
+        let next = target + ".caside-new"
+        let old = target + ".caside-old"
+        // What an export left that ended in the middle.
+        if disk.exists(next) { _ = disk.erase(next) }
+        if disk.exists(old) { if disk.exists(target) { _ = disk.erase(old) } else { _ = fs.rename(old, target) } }
+        match fs.createDirs(path.parent(target)) { Ok(_) => {}, Err(message) => { this.fail(message); return } }
+        var words = ["bundle", ".", "-o", next]
+        if this.chosen == LINUX { if !this.fast { words.push("--bytecode") } }
+        else { words = ["build", ".", "--target", this.kinds[this.chosen].id, "-o", next]; if this.release { words.push("--release") } }
+        this.fault = ""
+        this.latest = ""
+        this.wrote.emit(("$ rook ${strings.join(words, " ")}", false))
+        match this.runner.start(this.tool, words, this.project) {
+            Ok(_) => { this.phase = "working"; this.phaseOf = this.chosen; this.began = time.monotonicMillis() }
+            Err(message) => this.fail(message)
+        }
+    }
+    private fn finish(status: Int) {
+        let next = this.target + ".caside-new"
+        let old = this.target + ".caside-old"
+        this.took = time.monotonicMillis() - this.began
+        this.phaseOf = this.building
+        if status != 0 {
+            _ = disk.erase(next)
+            this.phase = "failed"
+            if this.fault == "" { this.fault = "rook ended with status ${status}" }
+            this.told.emit(("Export failed: ${this.fault}", true))
+            return
+        }
+        if disk.exists(this.target) { match fs.rename(this.target, old) { Ok(_) => {}, Err(message) => { _ = disk.erase(next); this.fail(message); return } } }
+        match fs.rename(next, this.target) {
+            Ok(_) => {}
+            Err(message) => { _ = fs.rename(old, this.target); _ = disk.erase(next); this.fail(message); return }
+        }
+        if disk.exists(old) { _ = disk.erase(old) }
+        this.size = 0
+        for file in contents(this.target) { this.size += file.1 }
+        this.made[this.building] = this.target + "\n" + listOf(this.target)
+        this.phase = "done"
+        this.wrote.emit(("Exported to ${this.target}", false))
+        this.told.emit(("Exported ${this.kinds[this.building].name}, ${sizeText(this.size)}", false))
+    }
+    fn step() { this.doctor.poll(); this.runner.poll(); this.trial.poll() }
+    private fn show(folder: String) {
+        match process.start("xdg-open", [folder]) { Ok(program) => { this.opened = [program] }, Err(message) => this.told.emit((message, true)) }
+    }
+    private fn tryIt() {
+        if this.trial.running() { this.trial.stop(); return }
+        let started = match this.phaseOf {
+            0 => this.trial.start(path.join(this.target, this.name()), [], this.target),
+            _ => this.trial.start(this.tool, match this.release { true => ["run", ".", "--target", "web", "--release"], false => ["run", ".", "--target", "web"] }, this.project)
+        }
+        match started { Ok(_) => {}, Err(message) => this.told.emit((message, true)) }
+    }
+
+    // The page
+    private fn frame() -> Box {
+        let wide = min(560, this.width - 24)
+        return Box(floor(this.x + (this.width - wide) / 2), floor(this.y + min(96, this.height * 0.1)), floor(wide), 372)
+    }
+    private fn pushTo(list: [Button], right: Float, y: Float, name: String, tone: Int, run: fn()) -> Float {
+        let wide = this.look.width(name) + 28
+        list.push(Button(Box(right - wide, y, wide, 30), name, run, tone))
+        return right - wide - 8
+    }
+    private fn buttons() -> [Button] {
+        let list: [Button] = []
+        let box = this.frame()
+        let left = box.x + 20
+        let wide = box.w - 40
+        let kind = this.kinds[this.chosen]
+        let each = floor((wide - 10 * (this.kinds.length - 1)) / this.kinds.length)
+        for i in 0..this.kinds.length { list.push(Button(Box(left + i * (each + 10), box.y + 52, each, 58), this.kinds[i].name, fn() { this.chosen = i }, 3)) }
+        if kind.known && kind.lacks.length > 0 {
+            _ = this.pushTo(list, left + wide, box.y + box.h - 48, "Check again", 1, fn() { this.look2() })
+            _ = this.pushTo(list, left + wide, box.y + 178, "Copy", 0, fn() { this.copied.emit(kind.lacks[0].hint) })
+            return list
+        }
+        let choices = match this.chosen { 0 => ("Standard", "Machine code"), _ => ("For players", "For testing") }
+        var x = left + 92
+        for i in 0..2 {
+            let label = match i { 0 => choices.0, _ => choices.1 }
+            let on = match this.chosen { 0 => this.fast == (i == 1), _ => this.release == (i == 0) }
+            let long = this.look.width(label) + 26
+            list.push(Button(Box(x, box.y + 128, long, 28), label, fn() { if this.chosen == LINUX { this.fast = i == 1 } else { this.release = i == 0 } }, match on { true => 2, false => 0 }))
+            x += long + 6
+        }
+        _ = this.pushTo(list, left + wide, box.y + 186, "Change…", 0, fn() { this.browse() })
+        let low = box.y + box.h - 48
+        if this.working() {
+            _ = this.pushTo(list, left + wide, low, "Stop", 0, fn() { this.halt() })
+            return list
+        }
+        let done = this.phase == "done" && this.phaseOf == this.chosen
+        let failed = this.phase == "failed" && this.phaseOf == this.chosen
+        var right = this.pushTo(list, left + wide, low, match done { true => "Export again", false => "Export" }, match done || failed { true => 0, false => 1 }, fn() { this.begin() })
+        if done {
+            right = this.pushTo(list, right, low, "Open the folder", 0, fn() { this.show(this.target) })
+            _ = this.pushTo(list, right, low, match this.trial.running() { true => "Stop the game", false => match this.chosen { 1 => "Try it in the browser", _ => "Start it" } }, 1, fn() { this.tryIt() })
+        }
+        if failed { _ = this.pushTo(list, right, low, "Show the error", 1, fn() { this.hide(); this.follow(this.fault) }) }
+        return list
+    }
+    private fn cross() -> Box { let box = this.frame(); return Box(box.x + box.w - 38, box.y + 12, 26, 26) }
+    private fn main(list: [Button]) -> Int { for i in 0..list.length { if list[i].tone == 1 { return i } } return -1 }
+    override fn update() {
+        if pressed("escape") { this.hide(); return }
+        let list = this.buttons()
+        if this.current >= list.length { this.current = -1 }
+        if pressed("tab") {
+            let back = down("left shift") || down("right shift")
+            this.current = match back { true => match this.current <= 0 { true => list.length - 1, false => this.current - 1 }, false => (this.current + 1) % list.length }
+        }
+        if pressed("right") { this.chosen = int(min(this.kinds.length - 1, this.chosen + 1)) }
+        if pressed("left") { this.chosen = int(max(0, this.chosen - 1)) }
+        if pressed("enter") || pressed("space") && this.current >= 0 {
+            let index = match this.current >= 0 { true => this.current, false => this.main(list) }
+            if index >= 0 { let run = list[index].run; run() }
+            return
+        }
+        // The press that opened it does nothing here.
+        if this.waiting { this.waiting = down("mouse1"); return }
+        if !pressed("mouse1") { return }
+        this.current = -1
+        if this.cross().contains(mouseX(), mouseY()) || !this.frame().contains(mouseX(), mouseY()) { this.hide(); return }
+        for button in list { if button.box.contains(mouseX(), mouseY()) { let run = button.run; run(); return } }
+    }
+    private fn state(kind: Kind) -> (String, Int) {
+        let c = this.look.colors
+        if !kind.known { return ("Checking…", c.faint) }
+        if kind.lacks.length > 0 { return (match kind.lacks.length { 1 => "1 tool is missing", _ => "${kind.lacks.length} tools are missing" }, c.warning) }
+        return ("Ready", c.good)
+    }
+    private fn about() -> String {
+        if this.chosen == LINUX {
+            if !this.fast { return "Needs no compiler. Runs on Linux desktops as they are." }
+            return match compiles() { true => "Starts faster. Runs on Linux systems as new as this one.", false => "Needs a C and C++ compiler, which this computer does not have." }
+        }
+        return match this.release { true => "Small and fast. Put the folder on any web server.", false => "Keeps the checks that find mistakes. Larger and slower." }
+    }
+    override fn draw() {
+        let c = this.look.colors
+        gfx.rectangle(this.x, this.y, this.width, this.height, gfx.Color(0, 0.35))
+        let box = this.frame()
+        let left = box.x + 20
+        let room = box.w - 40
+        parts.above(box, c)
+        this.look.write(this.look.cut("Export ${this.name()}", room - 40), left, box.y + 14, 22, c.text)
+        let cross = this.cross()
+        if cross.contains(mouseX(), mouseY()) { gfx.roundedRect(cross.x, cross.y, cross.w, cross.h, 4, gfx.Color(c.press)) }
+        look.icon("close", cross.x + 6, cross.y + 6, 14, c.muted)
+        let kind = this.kinds[this.chosen]
+        let list = this.buttons()
+        for i in 0..list.length {
+            let area = list[i].box
+            let over = area.contains(mouseX(), mouseY())
+            if list[i].tone == 3 {
+                let on = i == this.chosen
+                gfx.roundedRect(area.x, area.y, area.w, area.h, 6, gfx.Color(match on || over { true => c.hover, false => c.raised }))
+                gfx.outline(area.x, area.y, area.w, area.h, match on { true => 1.5, false => 1.0 }, gfx.Color(match on { true => c.accent, false => c.line }), 6)
+                look.icon(this.kinds[i].icon, area.x + 16, area.y + 19, 20, match on { true => c.accent, false => c.muted })
+                let state = this.state(this.kinds[i])
+                this.look.write(list[i].name, area.x + 50, area.y + 9, 20, c.text)
+                this.look.note(state.0, area.x + 50, area.y + 29, 20, state.1)
+            } else {
+                var ground = match over { true => c.strong, false => c.press }
+                var ink = c.text
+                if list[i].tone == 1 { ground = match over { true => c.text, false => c.accent }; ink = c.frame }
+                                gfx.roundedRect(area.x, area.y, area.w, area.h, 5, gfx.Color(ground))
+                if list[i].tone == 2 { gfx.outline(area.x, area.y, area.w, area.h, 1, gfx.Color(c.accent), 5) }
+                this.look.write(list[i].name, area.x + 14 - match area.h < 30 { true => 1.0, false => 0.0 }, area.y, area.h, ink)
+            }
+            if this.current == i { gfx.outline(area.x - 2, area.y - 2, area.w + 4, area.h + 4, 1.5, gfx.Color(c.text), 7) }
+        }
+        look.fill(left, box.y + box.h - 62, room, 1, c.line)
+        if kind.known && kind.lacks.length > 0 {
+            this.look.write("Install this first:", left, box.y + 128, 28, c.text)
+            var y = box.y + 156
+            for i in 0..int(min(4, kind.lacks.length)) {
+                this.look.write(kind.lacks[i].name, left, y, 22, c.warning)
+                this.look.note(this.look.cutNote(kind.lacks[i].hint, room - 80), left, y + 20, 18, c.muted)
+                y += 42
+            }
+            return
+        }
+        this.look.write("Build", left, box.y + 128, 28, c.muted)
+        this.look.note(this.look.cutNote(this.about(), room - 92), left + 92, box.y + 158, 20, match this.chosen == LINUX && this.fast && !compiles() { true => c.warning, false => c.faint })
+        this.look.write("Folder", left, box.y + 186, 30, c.muted)
+        this.look.write(this.look.cut(this.targetOf(this.chosen), room - 190), left + 92, box.y + 186, 30, c.text)
+        let y = box.y + 238
+        if this.phase == "" || this.phaseOf != this.chosen { return }
+        if this.phase == "working" {
+            this.look.write("Exporting… ${int((time.monotonicMillis() - this.began) / 1000)} s", left, y, 24, c.text)
+            this.look.note(this.look.cutNote(this.latest, room), left, y + 24, 20, c.muted)
+            let long = room * 0.25
+            let at = (time.monotonicMillis() % 1400) / 1400.0
+            gfx.rectangle(left, y + 52, room, 2, gfx.Color(c.line))
+            let from = max(0, at * (room + long) - long)
+            gfx.rectangle(left + from, y + 52, min(room, at * (room + long)) - from, 2, gfx.Color(c.accent))
+        } else if this.phase == "done" {
+            look.icon("check", left, y + 4, 16, c.good)
+            this.look.write("Exported, ${sizeText(this.size)}", left + 26, y, 24, c.text)
+            this.look.note(match this.chosen { 1 => "Open it through a web server. Browsers do not load games from files.", _ => "Give players the whole folder. They start ${this.name()} in it." }, left + 26, y + 24, 20, c.muted)
+        } else {
+            look.icon("error", left, y + 4, 16, c.error)
+            this.look.write("Export failed", left + 26, y, 24, c.text)
+            this.look.note(this.look.cutNote(this.fault, room - 26), left + 26, y + 24, 20, c.muted)
+        }
+    }
+}
