@@ -1125,6 +1125,14 @@ class CodePage extends code.CodeArea {
     var tip: String = ""
     var found: [code.Place] = []
     var foundLength: Int = 0
+    // Where the name at the cursor is used.
+    var uses: [code.Place] = []
+    var usesLength: Int = 0
+    // The function that is being called: its text, its parameters and the one that is written now.
+    private var called: String = ""
+    private var calledParts: [(Int, Int)] = []
+    private var calledNow: Int = -1
+    private var calledAt: code.Place = code.Place(-1, 0)
     // Lines with a breakpoint, the line where the program stands or -1, and what went wrong there.
     var stops: [Int] = []
     var idle: [Bool] = []
@@ -1145,6 +1153,15 @@ class CodePage extends code.CodeArea {
     var menued: events.Signal<Bool> = events.Signal<Bool>()
     protected override fn rightClick(x: Float, y: Float) { if this.look.touch { super.rightClick(x, y) } else { this.menued.emit(true) } }
     fn writes() -> Bool { return !this.look.touch && this.hovered && !this.beside(mouseX()) }
+    fn calls() -> Bool { return this.called != "" }
+    fn call(text: String, parts: [(Int, Int)], now: Int) {
+        // The box stays where it was while the arguments are written.
+        if this.called != text || this.calledAt.line != this.document.caret.line { this.calledAt = this.document.caret }
+        this.called = text
+        this.calledParts = parts
+        this.calledNow = now
+    }
+    fn endCall() { this.called = "" }
     // Goes to the other bracket.
     fn jumpBracket() {
         let pair = this.brackets()
@@ -1163,6 +1180,7 @@ class CodePage extends code.CodeArea {
         if this.lineAt(y) >= 0 { this.stopped.emit(this.lineAt(y)) }
     }
     override fn update() {
+        if this.called != "" && !this.suggesting() && this.focused && pressed("escape") { this.called = ""; input.claim("escape") }
         super.update()
         let control = input.modifier("ctrl") || input.modifier("gui")
         if this.hovered && control && pressed("mouse1") {
@@ -1237,6 +1255,53 @@ class CodePage extends code.CodeArea {
         if end.x - box.x < 2 { return }
         gfx.outline(box.x, box.y + 2, end.x - box.x, box.h - 4, 1, gfx.Color(color), 2)
     }
+    private fn drawUses() {
+        for place in this.uses {
+            if place.line < 0 || place.line >= this.document.lineCount() { continue }
+            let box = this.boxAt(place)
+            if box.y < this.y - box.h || box.y > this.y + this.height { continue }
+            let end = this.boxAt(code.Place(place.line, place.column + this.usesLength))
+            gfx.roundedRect(box.x - 1, box.y + 1, end.x - box.x + 2, box.h - 2, 3, gfx.Color(this.look.colors.accent, 0.18))
+        }
+    }
+    // The parameters above the line, or below it if there is no room. The suggestions come first.
+    private fn drawCall() {
+        let c = this.look.colors
+        let font = this.look.mono[0]
+        // Long lists lose the parameters far before the current one.
+        let room = max(120, this.width - this.gutter() - 28)
+        var text = this.called
+        var from = 0
+        var to = 0
+        if this.calledNow < this.calledParts.length { from = this.calledParts[this.calledNow].0; to = this.calledParts[this.calledNow].1 }
+        if font.width(text) > room && to > 0 {
+            var skip = 0
+            while skip < from && font.width("…" + substring(text, skip, to - skip) + " …") > room { skip += 1 }
+            if skip > 0 { text = "…" + substring(text, skip, text.length - skip); from += 1 - skip; to += 1 - skip }
+        }
+        if font.width(text) > room {
+            while text.length > 1 && font.width(text + "…") > room { text = substring(text, 0, text.length - 1) }
+            text += "…"
+        }
+        to = int(min(to, text.length))
+        let line = this.boxAt(code.Place(this.calledAt.line, this.calledAt.column))
+        let wide = font.width(text) + 20
+        let box = Box(clamp(line.x - 10, this.x + this.gutter(), max(this.x + this.gutter(), this.x + this.width - wide - 8)), line.y - 32, wide, 28)
+        if box.y < this.y { box.y = line.y + line.h + 4 }
+        let taken = this.suggestionArea()
+        if taken.w > 0 && box.y < taken.y + taken.h && box.y + box.h > taken.y { return }
+        above(box, c)
+        let y = floor(box.y + 6)
+        font.draw(text, box.x + 10, y, gfx.Color(c.muted))
+        if to <= from { return }
+        let start = box.x + 10 + font.width(substring(text, 0, from))
+        let part = substring(text, from, to - from)
+        gfx.roundedRect(start - 3, box.y + 4, font.width(part) + 6, box.h - 8, 3, gfx.Color(c.hover))
+        // Drawn twice, half a pixel apart, it looks bold.
+        font.draw(part, start, y, gfx.Color(c.text))
+        font.draw(part, start + 0.5, y, gfx.Color(c.text))
+        gfx.rectangle(start, box.y + box.h - 5, font.width(part), 1.5, gfx.Color(c.accent))
+    }
     private fn standing(line: Int) {
         let c = this.look.colors
         let row = this.boxAt(code.Place(line, 0))
@@ -1274,6 +1339,13 @@ class CodePage extends code.CodeArea {
     override fn draw() {
         super.draw()
         this.drawStops()
+        if this.uses.length > 0 {
+            gfx.push()
+            gfx.clip(this.x + this.gutter(), this.y, this.width - this.gutter(), this.height)
+            this.drawUses()
+            gfx.pop()
+        }
+        if this.called != "" && this.focused { this.drawCall() }
         if this.suggesting() { return }
         let c = this.look.colors
         gfx.push()

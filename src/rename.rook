@@ -1,0 +1,142 @@
+namespace rename
+// Changes a name in all files of a project, and changes it back.
+import game
+import game.events as events
+import game.graphics as gfx
+import game.input as input
+import game.ui as ui
+import look
+import parts
+import service
+import strings
+
+// What happened to one file.
+class Change {
+    var file: String
+    var before: String
+    var after: String
+    // The file had no other changes, so it is saved again.
+    var clean: Bool
+    // The history of the open file after the change, or -1, and the version that was looked at last.
+    var steps: Int = -1
+    var seen: Int = -1
+}
+class Renaming {
+    var old: String
+    var name: String
+    var changes: [Change] = []
+    var done: Bool = true
+}
+
+// Whether the old name stands at every place.
+fn fits(text: String, spans: [service.Span], old: String) -> Bool {
+    let lines = strings.split(strings.replace(text, "\r\n", "\n"), "\n")
+    for span in spans {
+        if span.line >= lines.length || span.to > lines[span.line].length || substring(lines[span.line], span.from, span.to - span.from) != old { return false }
+    }
+    return true
+}
+// Puts the name at every place of one file. Its line ends stay.
+fn applied(text: String, spans: [service.Span], name: String) -> String {
+    let lines = strings.split(text, "\n")
+    var i = spans.length
+    while i > 0 {
+        i -= 1
+        let span = spans[i]
+        let line = lines[span.line]
+        lines[span.line] = substring(line, 0, span.from) + name + substring(line, span.to, line.length - span.to)
+    }
+    return strings.join(lines, "\n")
+}
+fn count(number: Int, one: String, many: String) -> String { return match number { 1 => "1 ${one}", _ => "${number} ${many}" } }
+fn files(spans: [service.Span]) -> [String] {
+    let found: [String] = []
+    for span in spans { if found.length == 0 || found[found.length - 1] != span.file { found.push(span.file) } }
+    return found
+}
+
+// A field at the name, with what will change below it.
+class NameBox extends parts.Part {
+    var field: ui.TextInput = ui.TextInput(0, 0, 0, 0)
+    var closed: events.Signal<Bool> = events.Signal<Bool>()
+    var chosen: events.Signal<String> = events.Signal<String>()
+    var old: String = ""
+    var note: String = ""
+    var problem: String = ""
+    var busy: Bool = false
+    // Where the name is.
+    var spot: Box = Box(0, 0, 0, 0)
+    private var tried: String = ""
+    constructor(style: look.Look) {
+        super(style)
+        this.visible = false
+        this.modal = true
+        this.focusable = true
+        this.field.maxBytes = 256
+        this.field.skin = [parts.FlatSkin()]
+        this.field.submitted.connect(fn(value: String) { input.claim("enter"); this.use() })
+        this.add(this.field)
+    }
+    fn open(old: String, spot: Box) {
+        this.old = old
+        this.spot = spot
+        this.note = ""
+        this.problem = ""
+        this.tried = ""
+        this.busy = false
+        this.field.value = old
+        this.field.selectAll()
+        this.visible = true
+    }
+    fn close() { this.visible = false; this.closed.emit(true) }
+    fn refuse(problem: String) { this.problem = problem; this.tried = this.field.value; this.busy = false }
+    private fn use() {
+        if this.busy { return }
+        let name = strings.trim(this.field.value)
+        if name == this.old || name == "" { this.close(); return }
+        this.problem = ""
+        this.busy = true
+        this.chosen.emit(name)
+    }
+    private fn lines() -> [String] { return this.look.wrapped(this.problem, this.frame().w - 24) }
+    private fn frame() -> Box {
+        let wide = clamp(this.look.width(this.field.value) + 60, 280, max(280, min(520, this.width - 24)))
+        let tall = match this.problem { "" => 66.0, _ => 48.0 + this.look.wrapped(this.problem, wide - 24).length * 18 }
+        var y = this.spot.y + this.spot.h + 4
+        if y + tall > this.y + this.height - 8 { y = this.spot.y - tall - 4 }
+        return Box(floor(clamp(this.spot.x - 12, this.x + 8, max(this.x + 8, this.x + this.width - wide - 8))), floor(max(this.y + 8, y)), floor(wide), tall)
+    }
+    override fn arrange() {
+        let box = this.frame()
+        this.field.place(box.x + 12, box.y + 8, box.w - 24, 28)
+    }
+    override fn update() {
+        if this.problem != "" && this.field.value != this.tried { this.problem = "" }
+        if pressed("escape") { input.claim("escape"); this.close(); return }
+        if pressed("enter") && !this.field.focused { this.use(); return }
+        if pressed("mouse1") && !this.frame().contains(mouseX(), mouseY()) { this.close() }
+    }
+    override fn draw() {
+        let c = this.look.colors
+        let box = this.frame()
+        parts.above(box, c)
+        gfx.roundedRect(this.field.x - 4, this.field.y, this.field.width + 8, this.field.height, 4, gfx.Color(c.page))
+        gfx.outline(this.field.x - 4, this.field.y, this.field.width + 8, this.field.height, 1, gfx.Color(match this.problem { "" => c.accent, _ => c.error }), 4)
+        if this.problem != "" {
+            let lines = this.lines()
+            for i in 0..lines.length { this.look.note(lines[i], box.x + 12, box.y + 40 + i * 18, 18, c.error) }
+            return
+        }
+        let keys = "Enter"
+        this.look.note(match this.busy { true => "Checking the project…", false => this.note }, box.x + 12, box.y + 40, 18, c.muted)
+        this.look.note(keys, box.x + box.w - 12 - this.look.noteWidth(keys), box.y + 40, 18, c.faint)
+    }
+}
+
+test "names change in a text" {
+    let spans = [service.Span("a", 0, 4, 7), service.Span("a", 1, 0, 3), service.Span("a", 1, 6, 9)]
+    let text = "let old = 1\r\nold + old\r\n"
+    assert(fits(text, spans, "old") && !fits("let new = 1\nold", spans, "old") && !fits("let old", spans, "old"), "places")
+    let after = applied(text, spans, "longer")
+    assert(after == "let longer = 1\r\nlonger + longer\r\n", after)
+}

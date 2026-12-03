@@ -346,6 +346,13 @@ class Exporter extends parts.Part {
         if this.cross().contains(mouseX(), mouseY()) || !this.frame().contains(mouseX(), mouseY()) { this.hide(); return }
         for button in list { if button.box.contains(mouseX(), mouseY()) { let run = button.run; run(); return } }
     }
+    // The end of a path says more than its start.
+    private fn tail(value: String, room: Float) -> String {
+        if this.look.width(value) <= room { return value }
+        var from = 1
+        while from < value.length && this.look.width("…" + substring(value, from, value.length - from)) > room { from += 1 }
+        return "…" + substring(value, from, value.length - from)
+    }
     private fn state(kind: Kind) -> (String, Int) {
         let c = this.look.colors
         if !kind.known { return ("Checking…", c.faint) }
@@ -407,7 +414,7 @@ class Exporter extends parts.Part {
         this.look.write("Build", left, box.y + 128, 28, c.muted)
         this.look.note(this.look.cutNote(this.about(), room - 92), left + 92, box.y + 158, 20, match this.chosen == LINUX && this.fast && !compiles() { true => c.warning, false => c.faint })
         this.look.write("Folder", left, box.y + 186, 30, c.muted)
-        this.look.write(this.look.cut(this.targetOf(this.chosen), room - 190), left + 92, box.y + 186, 30, c.text)
+        this.look.write(this.tail(this.targetOf(this.chosen), room - 190), left + 92, box.y + 186, 30, c.text)
         let y = box.y + 238
         if this.phase == "" || this.phaseOf != this.chosen { return }
         if this.phase == "working" {

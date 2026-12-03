@@ -21,6 +21,10 @@ class Item {
     var detail: String
 }
 class Spot { var file: String; var line: Int; var column: Int }
+// A part of a line.
+class Span { var file: String; var line: Int; var from: Int; var to: Int }
+// A function that is being called, where its parameters are in the text, and which one is written now.
+class Call { var text: String; var parts: [(Int, Int)]; var now: Int }
 class Name { var name: String; var owner: String; var line: Int; var column: Int }
 
 fn at(value: json.Value, key: String) -> json.Value {
@@ -96,6 +100,10 @@ class Service {
     var state: String = "off"
     var problem: String = ""
     var version: String = ""
+    // Why the service did not answer the last question, or nothing.
+    var refusal: String = ""
+    // Reads a file that is not open.
+    var reader: fn(String) -> String = fn(file: String) -> String { return "" }
     // The problems of a file changed. The lines of the file belong to `text`.
     var found: events.Signal<(String, [Problem])> = events.Signal<(String, [Problem])>()
     private var program: [process.Process] = []
@@ -205,10 +213,73 @@ class Service {
     fn define(file: String, line: Int, column: Int, then: fn([Spot])) {
         if this.state != "ready" { return }
         this.ask("textDocument/definition", this.place(file, line, column), fn(reply: json.Value) {
-            let uri = textAt(reply, "uri")
-            if uri == "" { then([]); return }
-            let start = at(at(reply, "range"), "start")
-            then([Spot(fileOf(uri), intAt(start, "line"), intAt(start, "character"))])
+            let places = match reply { Array(items) => items, _ => match textAt(reply, "uri") { "" => [], _ => [reply] } }
+            let spots: [Spot] = []
+            for span in this.spans(places) { spots.push(Spot(span.file, span.line, span.from)) }
+            then(spots)
+        })
+    }
+    // Locations with characters instead of units.
+    private fn spans(places: [json.Value], file: String = "") -> [Span] {
+        let read = collections.Map<String, [String]>()
+        let result: [Span] = []
+        for place in places {
+            let name = match file { "" => fileOf(textAt(place, "uri")), _ => file }
+            if !read.contains(name) { read.set(name, match this.texts.get(name) { Some(lines) => lines, None => strings.split(strings.replace(this.reader(name), "\r\n", "\n"), "\n") }) }
+            let lines = read.get(name) ?? []
+            let range = at(place, "range")
+            let line = intAt(at(range, "start"), "line")
+            let content = match line < lines.length { true => lines[line], false => "" }
+            result.push(Span(name, line, columns(content, intAt(at(range, "start"), "character")), columns(content, intAt(at(range, "end"), "character"))))
+        }
+        return result
+    }
+    // Every place that means the same as the name at a place, also in files that are not open.
+    fn uses(file: String, line: Int, column: Int, then: fn([Span])) {
+        if this.state != "ready" { return }
+        this.ask("textDocument/references", this.place(file, line, column), fn(reply: json.Value) { then(this.spans(listOf(reply))) })
+    }
+    // The same for this file alone, as it was when it had no mistakes.
+    fn highlights(file: String, line: Int, column: Int, then: fn([Span])) {
+        if this.state != "ready" { return }
+        this.ask("textDocument/documentHighlight", this.place(file, line, column), fn(reply: json.Value) { then(this.spans(listOf(reply), file)) })
+    }
+    // The name at a place, if it can change.
+    fn prepare(file: String, line: Int, column: Int, then: fn([Span])) {
+        if this.state != "ready" { return }
+        this.ask("textDocument/prepareRename", this.place(file, line, column), fn(reply: json.Value) {
+            then(match textAt(reply, "placeholder") { "" => [], _ => this.spans([reply], file) })
+        })
+    }
+    // Gives every place that gets the new name, and what a person should look at.
+    fn rename(file: String, line: Int, column: Int, name: String, then: fn([Span], [String])) {
+        if this.state != "ready" { return }
+        let question = match this.place(file, line, column) { Object(fields) => fields, _ => collections.Map<String, json.Value>() }
+        question.set("newName", words(name))
+        this.ask("textDocument/rename", json.Value.Object(question), fn(reply: json.Value) {
+            let spans: [Span] = []
+            match at(reply, "changes") { Object(files) => { for pair in files.items() { for span in this.spans(listOf(pair.1), fileOf(pair.0)) { spans.push(span) } } }, _ => {} }
+            let notes: [String] = []
+            for note in listOf(at(reply, "notes")) { match note { Text(text) => notes.push(text), _ => {} } }
+            then(spans, notes)
+        })
+    }
+    // The call that a place is in, or nothing.
+    fn call(file: String, line: Int, column: Int, then: fn([Call])) {
+        if this.state != "ready" { return }
+        this.ask("textDocument/signatureHelp", this.place(file, line, column), fn(reply: json.Value) {
+            let calls: [Call] = []
+            for entry in listOf(at(reply, "signatures")) {
+                let text = textAt(entry, "label")
+                let parts: [(Int, Int)] = []
+                for item in listOf(at(entry, "parameters")) {
+                    let ends: [Int] = []
+                    for end in listOf(at(item, "label")) { ends.push(columns(text, match json.asInt(end) { Ok(value) => value, Err(_) => 0 })) }
+                    if ends.length == 2 { parts.push((ends[0], ends[1])) }
+                }
+                calls.push(Call(text, parts, intAt(reply, "activeParameter")))
+            }
+            then(calls)
         })
     }
     fn names(file: String, then: fn([Name])) {
@@ -283,7 +354,7 @@ class Service {
         }
         let id = intAt(message, "id")
         match this.waiting.get(id) {
-            Some(then) => { _ = this.waiting.remove(id); then(at(message, "result")) }
+            Some(then) => { _ = this.waiting.remove(id); this.refusal = textAt(at(message, "error"), "message"); then(at(message, "result")) }
             None => {}
         }
     }

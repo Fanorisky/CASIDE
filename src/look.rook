@@ -64,6 +64,17 @@ class Look {
         while length > 0 && this.noteWidth(substring(value, 0, length) + "…") > room { length -= 1 }
         return substring(value, 0, length) + "…"
     }
+    // Small text in as many lines as it needs.
+    fn wrapped(value: String, room: Float) -> [String] {
+        let lines: [String] = []
+        var line = ""
+        for word in strings.split(value, " ") {
+            let next = match line { "" => word, _ => line + " " + word }
+            if line != "" && this.noteWidth(next) > room { lines.push(this.cutNote(line, room)); line = word } else { line = next }
+        }
+        if line != "" { lines.push(this.cutNote(line, room)) }
+        return lines
+    }
     // The text with an ellipsis where it does not fit.
     fn cut(value: String, room: Float) -> String {
         if this.width(value) <= room { return value }

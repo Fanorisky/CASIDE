@@ -3,6 +3,7 @@ import concurrent.futures
 import json
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
@@ -753,6 +754,73 @@ def export(w, *steps, **options):
     return w.play(120, "ctrl shift b", 60, *steps, **options)
 
 
+HERO = "namespace hero\n// 🌙 scale\nclass Hero {\n    var life: Int = 3\n    fn hurt(by: Int, twice: Bool = false) -> Int { return this.life - by }\n}\nfn scale(by: Int) -> Int { return by * 2 }\n"
+DUEL = 'import hero\nfn main() {\n    let one = hero.Hero()\n    let scale = 4\n    print("🌙 ${one.hurt(1)}"); print(hero.scale(one.life) + scale)\n}\n'
+
+
+def heroes(w):
+    (w.project / "src/hero.rook").write_text(HERO)
+    (w.project / "tests").mkdir()
+    (w.project / "tests/hero.rook").write_text('import src.hero\ntest "scales" { assert(hero.scale(2) == 4, "scale") }\n')
+    w.main.write_text(DUEL)
+    return lambda: {path.relative_to(w.project).as_posix(): path.read_text() for path in w.project.rglob("*.rook")}
+
+
+def go(line, column=1):
+    return ("ctrl g", f"text={line}", "enter", *["right"] * (column - 1))
+
+
+CALL = go(5, DUEL.split("\n")[4].index("scale(") + 2)
+
+
+def changes_names(w):
+    files = heroes(w)
+    before = files()
+    # hero.scale in the call, not the local with the same name.
+    w.play(40, *CALL, "f2", 60, "text=double", 5, "enter", 90)
+    after = files()
+    assert after["src/main.rook"] == DUEL.replace("hero.scale", "hero.double"), after
+    assert after["src/hero.rook"] == HERO.replace("fn scale", "fn double") and "hero.double(2)" in after["tests/hero.rook"]
+    assert subprocess.run([rook, "test", w.project / "tests/hero.rook"], capture_output=True).returncode == 0
+    # One undo takes it back everywhere, and redo does it again.
+    for path, text in before.items():
+        (w.project / path).write_text(text)
+    shutil.rmtree(w.data)
+    w.play(40, *CALL, "f2", 60, "text=double", 5, "enter", 90, "ctrl z", 60)
+    assert files() == before
+    shutil.rmtree(w.data)
+    w.play(40, *CALL, "f2", 60, "text=double", 5, "enter", 90, "ctrl z", 30, "ctrl y", 60)
+    assert files() == after
+
+
+def keeps_open_files_open(w):
+    files = heroes(w)
+    # The other file has text that is not saved. It gets the name, but nobody saves it.
+    w.play(40, "ctrl p", "text=src/hero", 10, "enter", 20, "text=//%20mine", "enter", "ctrl tab", 40, *CALL, "f2", 60, "text=double", 5, "enter", 90)
+    assert files()["src/hero.rook"] == HERO and "hero.double(2)" in files()["tests/hero.rook"]
+    session = w.session()
+    drafts = [session[key] for key in session if key.startswith("text_")]
+    assert drafts == ["// mine\n" + HERO.replace("fn scale", "fn double")], drafts
+
+
+def refuses_names(w):
+    files = heroes(w)
+    before = files()
+    # A name of the system, a clash, and leaving the box.
+    w.play(40, *go(2, 5), "f2", 60, "text=other", 5, "enter", 60)
+    w.play(40, *go(3, 10), "f2", 60, "text=scale", 5, "enter", 90, "escape")
+    w.play(40, *go(3, 10), "f2", 60, "text=other", 5, "escape", 30)
+    assert files() == before
+
+
+def lists_uses(w):
+    heroes(w)
+    # The third place of the function is in the tests.
+    w.play(40, *CALL, "shift f12", 90, "mouse=400,826", "mouse=400,826 mouse1", 20)
+    session = w.session()
+    assert session["path_1"].endswith("tests/hero.rook") and (session["line_1"], session["column_1"]) == (1, 28), session
+
+
 def exports_for_linux(w):
     w.main.write_text(MAIN)
     export(w, "enter", 200)
@@ -850,7 +918,7 @@ def run(test):
             return f"{test.__name__}:{error.__traceback__.tb_next.tb_lineno}: {error!r}"[:600]
 
 
-tests = [exports_for_linux, keeps_the_last_export, saves_before_exports, stops_exports, names_missing_tools, exports_for_the_web, runs_menus, closes_the_side, returns_to_the_start, sorts_tabs, returns_to_games, shows_games_in_a_tab, shows_games_beside_the_files, survives_broken_games, looks_like_the_game, keeps_pages, changes_one_attribute, moves_elements, adds_elements, changes_styles, starts_pages, joins_text_and_picture, keeps_unsaved_pages, opens_broken_pages, changes_files_beside_brackets, survives_empty_lists, changes_found_text, keeps_the_palette_open, edits_lines, erases_where_the_cursor_is, switches_files, goes_back, finds_again, saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
+tests = [changes_names, keeps_open_files_open, refuses_names, lists_uses, exports_for_linux, keeps_the_last_export, saves_before_exports, stops_exports, names_missing_tools, exports_for_the_web, runs_menus, closes_the_side, returns_to_the_start, sorts_tabs, returns_to_games, shows_games_in_a_tab, shows_games_beside_the_files, survives_broken_games, looks_like_the_game, keeps_pages, changes_one_attribute, moves_elements, adds_elements, changes_styles, starts_pages, joins_text_and_picture, keeps_unsaved_pages, opens_broken_pages, changes_files_beside_brackets, survives_empty_lists, changes_found_text, keeps_the_palette_open, edits_lines, erases_where_the_cursor_is, switches_files, goes_back, finds_again, saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
          pauses_programs, debugs_new_code, stops_programs, completes, marks_shaders, marks_tables, marks_pages, copies_from_broken_pages, finds_templates, completes_shaders, formats, jumps, paints, fills_and_undoes, places_things, moves_and_edits_things, types_fast, makes_levels, switches_to_text, keeps_unsaved_levels]
 wanted = sys.argv[2:]
 with concurrent.futures.ThreadPoolExecutor(4) as pool:

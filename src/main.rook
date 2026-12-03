@@ -28,6 +28,7 @@ import parts
 import path
 import play
 import process
+import rename
 import service
 import stage
 import studio
@@ -111,6 +112,15 @@ class Shell extends App {
     private var ask: parts.Ask
     private var bar: parts.FindBar
     private var exporter: export.Exporter
+    private var naming: rename.NameBox
+    // The last rename, which one undo takes back in all files.
+    private var renamed: [rename.Renaming] = []
+    // What the results show in place of a search.
+    private var listing: String = ""
+    // The place whose uses are shown, how long the cursor is there, and the last question about a call.
+    private var watched: String = ""
+    private var resting: Float = 0
+    private var calling: Int = 0
     private var stage: stage.Stage
     private var inspector: inspector.Inspector
     private var inspectorEdge: parts.Edge
@@ -170,6 +180,7 @@ class Shell extends App {
         this.ask = parts.Ask(style)
         this.bar = parts.FindBar(style, this.area.document)
         this.exporter = export.Exporter(style)
+        this.naming = rename.NameBox(style)
         this.stage = stage.Stage(style)
         this.inspector = inspector.Inspector(style)
         this.inspectorEdge = parts.Edge(style, true)
@@ -303,6 +314,9 @@ class Shell extends App {
         this.search = disk.Search("", [])
         this.service.stop()
         this.service.forget()
+        this.renamed = []
+        this.listing = ""
+        this.naming.visible = false
     }
     private fn closeProject() {
         if this.project == "" { return }
@@ -803,6 +817,9 @@ class Shell extends App {
         this.quiet = 0
         this.stale = true
         for sheet in this.here() {
+            let at = sheet.document.caret
+            let last = match at.column { 0 => "", _ => substring(sheet.document.line(at.line), at.column - 1, 1) }
+            if last == "(" || last == "," || this.area.calls() { this.askCall() }
             let own = checks.isShader(sheet.path) || checks.isPage(sheet.path) || checks.isStyle(sheet.path)
             if !own && (!strings.endsWith(sheet.path, ".rook") || this.service.state != "ready") { return }
             let document = sheet.document
@@ -864,6 +881,228 @@ class Shell extends App {
             this.service.define(sheet.path, place.line, place.column, fn(spots: [service.Spot]) {
                 if spots.length == 0 { this.say("Nothing is known about this name") }
                 for spot in spots { this.openAt(spot.file, spot.line, spot.column) }
+            })
+        }
+    }
+    // The open Rook file that can answer questions about its names.
+    private fn asker() -> [parts.Sheet] {
+        for sheet in this.here() {
+            if !this.area.visible { return [] }
+            if !strings.endsWith(sheet.path, ".rook") { this.say("This works for names in Rook files"); return [] }
+            if this.service.state != "ready" { this.say(match this.service.state { "missing" => "Rook was not found", _ => "Rook is still starting" }); return [] }
+            this.tell()
+            return [sheet]
+        }
+        return []
+    }
+    private fn findUses() {
+        for sheet in this.asker() {
+            let caret = sheet.document.caret
+            let old = this.wordAt(sheet.document, caret)
+            this.say("Looking for the uses…")
+            this.service.uses(sheet.path, caret.line, caret.column, fn(spans: [service.Span]) {
+                if this.service.refusal != "" { this.say(this.service.refusal, true); return }
+                if spans.length == 0 { this.say("Nothing is known about this name"); return }
+                this.messageTime = 0
+                let list: [parts.Note] = []
+                var file = ""
+                var lines: [String] = []
+                for span in spans {
+                    if span.file != file { file = span.file; lines = strings.split(this.textOf(file), "\n") }
+                    list.push(parts.Note(parts.FOUND, match span.line < lines.length { true => strings.trim(lines[span.line]), false => "" }, span.file, span.line, span.from, span.to))
+                }
+                this.list("${old}: ${rename.count(spans.length, "place", "places")} in ${rename.count(rename.files(spans).length, "file", "files")}", list)
+            })
+        }
+    }
+    // Shows places where the search shows its matches.
+    private fn list(title: String, notes: [parts.Note]) {
+        this.wanted.value = ""
+        this.search = disk.Search("", [])
+        this.listing = title
+        this.results.notes = notes
+        this.pages.counts = [this.notes.notes.length, 0, notes.length]
+        this.page(2)
+    }
+    private fn wordAt(document: code.Document, place: code.Place) -> String {
+        let line = document.line(place.line)
+        var from = place.column
+        var to = place.column
+        while from > 0 && named(substring(line, from - 1, 1)) { from -= 1 }
+        while to < line.length && named(substring(line, to, 1)) { to += 1 }
+        return substring(line, from, to - from)
+    }
+    private fn renameName() {
+        for sheet in this.asker() {
+            let document = sheet.document
+            let caret = document.caret
+            if this.wordAt(document, caret) == "" { this.say("Put the cursor on a name first"); return }
+            this.say("Looking for the uses…")
+            this.service.prepare(sheet.path, caret.line, caret.column, fn(found: [service.Span]) {
+                if this.service.refusal != "" { this.say(this.service.refusal, true); return }
+                if found.length == 0 { this.say("There is no name to change here"); return }
+                if this.area.document != document || !(document.caret == caret) || !this.free() { return }
+                this.messageTime = 0
+                this.area.endCall()
+                this.area.suggest([])
+                this.naming.open(this.wordAt(document, caret), this.area.boxAt(code.Place(caret.line, found[0].from)))
+                this.root.focus.focus(this.naming.field)
+                this.service.uses(sheet.path, caret.line, caret.column, fn(spans: [service.Span]) {
+                    this.naming.note = "Changes ${rename.count(spans.length, "place", "places")} in ${rename.count(rename.files(spans).length, "file", "files")}"
+                })
+            })
+        }
+    }
+    private fn changeName(name: String) {
+        for sheet in this.here() {
+            let caret = sheet.document.caret
+            this.service.rename(sheet.path, caret.line, caret.column, name, fn(spans: [service.Span], notes: [String]) {
+                if !this.naming.visible { return }
+                if this.service.refusal != "" { this.naming.refuse(this.service.refusal); return }
+                let old = this.naming.old
+                for file in rename.files(spans) {
+                    if rename.fits(this.textOf(file), collections.filter(spans, fn(span: service.Span) -> Bool { return span.file == file }), old) { continue }
+                    this.naming.refuse("${path.name(file)} changed in the meantime. Try again.")
+                    return
+                }
+                this.naming.close()
+                this.applyName(old, name, spans, notes)
+            })
+        }
+    }
+    private fn sheetFor(file: String) -> [parts.Sheet] { for sheet in this.everything() { if sheet.path == file { return [sheet] } } return [] }
+    private fn applyName(old: String, name: String, spans: [service.Span], notes: [String]) {
+        let record = rename.Renaming(old, name)
+        for file in rename.files(spans) {
+            let own = collections.filter(spans, fn(span: service.Span) -> Bool { return span.file == file })
+            let change = rename.Change(file, this.textOf(file), "", true)
+            change.after = rename.applied(change.before, own, name)
+            for sheet in this.sheetFor(file) {
+                let document = sheet.document
+                change.clean = !sheet.changed()
+                var caret = document.caret
+                for span in own { if span.line == caret.line && span.to < caret.column { caret.column += name.length - old.length } }
+                let start = document.wordStart()
+                for span in own { if span.line == caret.line && span.from == start.column && caret.column > span.from { caret = code.Place(caret.line, int(min(caret.column, span.from + name.length))) } }
+                document.pause()
+                var i = own.length
+                while i > 0 { i -= 1; _ = document.replace(code.Place(own[i].line, own[i].from), code.Place(own[i].line, own[i].to), name, 6) }
+                document.pause()
+                document.select(caret, caret)
+                change.steps = document.steps()
+                change.seen = document.version
+            }
+            record.changes.push(change)
+            if this.write(change, change.after) { continue }
+            // All files or none.
+            record.changes.pop()
+            for sheet in this.sheetFor(file) { _ = sheet.document.undo() }
+            for other in record.changes { _ = this.turnFile(other, other.after, other.before, false) }
+            return
+        }
+        this.renamed = [record]
+        this.refresh()
+        this.say("Renamed ${old} to ${name}: ${rename.count(spans.length, "place", "places")} in ${rename.count(record.changes.length, "file", "files")}")
+        if notes.length == 0 { return }
+        let list: [parts.Note] = []
+        for note in notes {
+            let place = (strings.split(note, " ")[0])
+            let parts2 = strings.split(place, ":")
+            let line = match parts2.length { 2 => strings.parseInt(parts2[1]) ?? 0, _ => 0 }
+            list.push(parts.Note(parts.WARNING, note, match line { 0 => spans[0].file, _ => path.join(this.project, parts2[0]) }, match line { 0 => spans[0].line, _ => line - 1 }, 0, 0))
+        }
+        this.list("Look at these too", list)
+    }
+    // Saves a renamed file, unless it has other changes that are not saved.
+    private fn write(change: rename.Change, text: String) -> Bool {
+        for sheet in this.sheetFor(change.file) { return !change.clean || this.store(sheet) }
+        match disk.store(change.file, text) { Ok(_) => { return true }, Err(message) => { this.say("Not saved: ${message}", true); return false } }
+    }
+    private fn turnFile(change: rename.Change, from: String, to: String, forth: Bool) -> Bool {
+        for sheet in this.sheetFor(change.file) {
+            let document = sheet.document
+            let same = match forth { true => document.redo(), false => change.steps == document.steps() && document.undo() }
+            if !same || document.text() != to { let caret = document.caret; document.pause(); _ = document.replace(code.Place(), document.end(), to); document.select(caret, caret); change.steps = -1 }
+            change.seen = document.version
+        }
+        return this.write(change, to)
+    }
+    private fn refresh() {
+        this.saved += 1
+        for sheet in this.sheets { sheet.told = -1 }
+        this.stale = true
+    }
+    // When undo or redo passes a rename in one file, the other files follow.
+    private fn followRename() {
+        for record in this.renamed {
+            for change in record.changes {
+                for sheet in this.sheetFor(change.file) {
+                    let document = sheet.document
+                    if document.version == change.seen { continue }
+                    change.seen = document.version
+                    let back = record.done
+                    if document.steps() != change.steps - match back { true => 1, false => 0 } || document.text() != match back { true => change.before, false => change.after } { continue }
+                    let others = collections.filter(record.changes, fn(other: rename.Change) -> Bool { return other.file != change.file })
+                    let from = match back { true => record.name, false => record.old }
+                    for other in others {
+                        if this.textOf(other.file) == match back { true => other.after, false => other.before } { continue }
+                        this.renamed = []
+                        this.say("The other files keep the name ${from}, because ${path.name(other.file)} changed since", true)
+                        return
+                    }
+                    record.done = !back
+                    _ = this.write(change, document.text())
+                    for other in others { _ = this.turnFile(other, match back { true => other.after, false => other.before }, match back { true => other.before, false => other.after }, !back) }
+                    this.refresh()
+                    if others.length > 0 { this.say("Renamed ${from} back to ${match back { true => record.old, false => record.name }} in ${rename.count(record.changes.length, "file", "files")}") }
+                    return
+                }
+            }
+        }
+    }
+    private fn free() -> Bool { return !this.exporter.visible && !this.palette.visible && !this.ask.visible && !this.options.visible && !this.studio.picker.visible && !this.naming.visible }
+    // Shows the parameters of the call around the cursor.
+    private fn askCall() {
+        for sheet in this.here() {
+            if !strings.endsWith(sheet.path, ".rook") || this.service.state != "ready" { return }
+            this.tell()
+            let document = sheet.document
+            let caret = document.caret
+            this.calling += 1
+            let number = this.calling
+            this.service.call(sheet.path, caret.line, caret.column, fn(calls: [service.Call]) {
+                if number != this.calling || this.area.document != document { return }
+                if calls.length == 0 { this.area.endCall() }
+                for call in calls { this.area.call(call.text, call.parts, call.now) }
+            })
+        }
+    }
+    // Follows the cursor: the parameters of a call, and the uses of the name below it.
+    private fn heed(dt: Float) {
+        var place = ""
+        for sheet in this.here() {
+            let document = sheet.document
+            if this.area.visible && !document.selected() { place = "${sheet.path} ${document.version} ${document.caret.line} ${document.caret.column}" }
+            if place == this.watched { continue }
+            this.resting = 0
+            if this.area.calls() { if this.area.focused { this.askCall() } else { this.area.endCall() } }
+            var inside = false
+            for use in this.area.uses { if use.line == document.caret.line && document.caret.column >= use.column && document.caret.column <= use.column + this.area.usesLength { inside = true } }
+            if !inside || !strings.startsWith(this.watched, "${sheet.path} ${document.version} ") { this.area.uses = [] }
+        }
+        this.watched = place
+        if place == "" { this.area.uses = []; return }
+        let before = this.resting
+        this.resting += dt
+        if this.stale { this.resting = min(this.resting, 0.2) }
+        if before > 0.2 || this.resting <= 0.2 { return }
+        for sheet in this.here() {
+            let caret = sheet.document.caret
+            if !strings.endsWith(sheet.path, ".rook") || this.service.state != "ready" || this.wordAt(sheet.document, caret) == "" { this.area.uses = []; return }
+            this.service.highlights(sheet.path, caret.line, caret.column, fn(spans: [service.Span]) {
+                if this.watched != place { return }
+                this.area.uses = []
+                for span in spans { this.area.uses.push(code.Place(span.line, span.from)); this.area.usesLength = span.to - span.from }
             })
         }
     }
@@ -1138,7 +1377,8 @@ class Shell extends App {
         let area = this.area
         this.options.open(mouseX(), mouseY(), [parts.Hit("Cut", "", "Ctrl X", fn() { this.edit(fn() { area.cut() }) }), parts.Hit("Copy", "", "Ctrl C", fn() { area.copy() }),
             parts.Hit("Paste", "", "Ctrl V", fn() { this.edit(fn() { area.paste() }) }), parts.Hit("Select everything", "", "Ctrl A", fn() { area.document.selectAll() }),
-            parts.Hit("Go to the definition", "", "F12", fn() { this.jump(area.document.caret) }), parts.Hit("Set or remove a breakpoint", "", "F9", fn() { this.toggleStop(area.document.caret.line) }),
+            parts.Hit("Go to the definition", "", "F12", fn() { this.jump(area.document.caret) }),
+            parts.Hit("Show the uses of the name", "", "Shift F12", fn() { this.findUses() }), parts.Hit("Rename the name", "", "F2", fn() { this.renameName() }), parts.Hit("Set or remove a breakpoint", "", "F9", fn() { this.toggleStop(area.document.caret.line) }),
             parts.Hit("Format the file", "", "Ctrl Shift I", fn() { this.format() })])
     }
 
@@ -1181,7 +1421,7 @@ class Shell extends App {
         this.root.focus.focus(this.wanted)
         this.wanted.selectAll()
     }
-    private fn look3() { this.search = disk.Search(this.wanted.value, this.files); this.results.notes = [] }
+    private fn look3() { this.listing = ""; this.search = disk.Search(this.wanted.value, this.files); this.results.notes = [] }
     // Every command, in the order of the menus. The list of commands reads the same groups.
     private fn groups() -> [menus.Group] {
         let has = this.project != ""
@@ -1219,7 +1459,9 @@ class Shell extends App {
                 entry("Turn lines into comments and back", "Ctrl /", text, fn() { this.edit(fn() { this.area.toggleComment() }) }, true),
                 entry("Indent lines", "Ctrl ]", text, fn() { this.edit(fn() { this.area.indentLines(1) }) }),
                 entry("Outdent lines", "Ctrl [", text, fn() { this.edit(fn() { this.area.indentLines(-1) }) }),
+                entry("Rename the name…", "F2", text, fn() { this.renameName() }, true),
                 entry("Suggest names", "Ctrl Space", text, fn() { this.complete() }),
+                entry("Show the parameters", "Ctrl Shift Space", text, fn() { this.askCall() }),
                 entry("Format the file", "Ctrl Shift I", text, fn() { this.format() })]),
             menus.Group("Selection", [
                 entry("Select everything", "Ctrl A", text, fn() { this.area.document.selectAll() }),
@@ -1253,6 +1495,7 @@ class Shell extends App {
                 entry("Name…", "Ctrl Shift O", text, fn() { this.findName() }),
                 entry("Line…", "Ctrl G", text, fn() { this.findLine() }),
                 entry("Definition", "F12", text, fn() { this.jump(this.area.document.caret) }),
+                entry("Uses of the name", "Shift F12", text, fn() { this.findUses() }),
                 entry("Other bracket", "Ctrl Shift \\", text, fn() { this.edit(fn() { this.area.jumpBracket() }) }),
                 entry("Next problem", "F8", this.notes.notes.length > 0, fn() { this.nextProblem(1) }, true),
                 entry("Previous problem", "Shift F8", this.notes.notes.length > 0, fn() { this.nextProblem(-1) }),
@@ -1506,7 +1749,7 @@ class Shell extends App {
 
         let controls: [ui.Control] = [this.welcome, this.area, this.stage, this.inspector, this.inspectorEdge, this.trail, this.tabs, this.bar, this.panelEdge, this.pages, this.notes, this.output, this.results, this.calls, this.values, this.callsEdge,
             this.wanted, this.shut, this.tree, this.add, this.sideEdge, this.menu, this.finder, this.play, this.modeTool, this.bug, this.onward, this.over, this.into, this.out, this.stop, this.panelTool,
-            this.more, this.titles, this.exporter, this.palette, this.options, this.ask]
+            this.more, this.titles, this.exporter, this.naming, this.palette, this.options, this.ask]
         for control in controls {
             // Popups lie above everything.
             if control == this.wanted { for other in this.studio.controls() { this.root.add(other) } for other in this.pane.controls() { this.root.add(other) } }
@@ -1523,6 +1766,9 @@ class Shell extends App {
     private fn wire() {
         this.studio.wire()
         this.exporter.tool = this.tool()
+        this.service.reader = fn(file: String) -> String { return disk.read(file) }
+        this.naming.closed.connect(fn(on: Bool) { this.focusPage() })
+        this.naming.chosen.connect(fn(name: String) { this.changeName(name) })
         this.exporter.closed.connect(fn(on: Bool) { this.focusPage() })
         this.exporter.wrote.connect(fn(line: (String, Bool)) { this.output.write(line.0, match line.1 { true => this.look.colors.error, false => this.look.colors.text }) })
         this.exporter.told.connect(fn(news: (String, Bool)) { this.say(news.0, news.1) })
@@ -1690,7 +1936,7 @@ class Shell extends App {
         })
     }
 
-    private fn covers() -> [ui.Control] { let list: [ui.Control] = [this.studio.picker, this.exporter, this.palette, this.options, this.ask]; return list }
+    private fn covers() -> [ui.Control] { let list: [ui.Control] = [this.studio.picker, this.exporter, this.naming, this.palette, this.options, this.ask]; return list }
     private fn compact() -> Bool { return canvasWidth() < 900 }
     private fn arrange() {
         let safe = display.safeArea()
@@ -1854,7 +2100,7 @@ class Shell extends App {
         this.focusPage()
     }
     private fn keys() {
-        if this.exporter.visible || this.palette.visible || this.ask.visible || this.options.visible || this.studio.picker.visible { return }
+        if this.exporter.visible || this.naming.visible || this.palette.visible || this.ask.visible || this.options.visible || this.studio.picker.visible { return }
         let shift = input.modifier("shift")
         let ctrl = (input.modifier("ctrl") || input.modifier("gui")) && !down("right alt")
         let alt = input.modifier("alt") && !down("right alt")
@@ -1865,7 +2111,7 @@ class Shell extends App {
         }
         if this.pane.holds() && !pressed("f5") { return }
         if pressed("f1") { this.findCommand(); return }
-        if pressed("f2") && this.tree.focused { for entry in this.tree.now() { this.rename(entry) } }
+        if pressed("f2") { if this.tree.focused { for entry in this.tree.now() { this.rename(entry) } } else { this.renameName() } }
         if pressed("delete") && this.tree.focused { for entry in this.tree.now() { this.erase(entry) } }
         if pressed("f3") { this.findAgain(match shift { true => -1, false => 1 }) }
         if pressed("f5") {
@@ -1876,7 +2122,7 @@ class Shell extends App {
         if pressed("f9") && this.area.visible { this.toggleStop(this.area.document.caret.line) }
         if pressed("f10") { this.step("n") }
         if pressed("f11") { this.step(match shift { true => "o", false => "s" }) }
-        if pressed("f12") && this.sheets.length > 0 { this.jump(this.area.document.caret) }
+        if pressed("f12") && shift { this.findUses() } else if pressed("f12") && this.sheets.length > 0 { this.jump(this.area.document.caret) }
         if alt && !ctrl && !shift && this.titles.visible {
             let letters = strings.chars("fesvgrh")
             for i in 0..letters.length { if pressed(letters[i]) { this.titles.open(i); return } }
@@ -1894,7 +2140,7 @@ class Shell extends App {
         if pressed("-") || pressed("keypad -") { this.resizeAll(-0.125) }
         if pressed("0") || pressed("keypad 0") { this.resizeAll(1 - this.zoom) }
         if pressed("s") { this.saving = match shift { true => 2, false => 1 } }
-        if pressed("space") && this.area.focused { this.complete() }
+        if pressed("space") && this.area.focused { if shift { this.askCall() } else { this.complete() } }
         if pressed("tab") || pressed("pagedown") || pressed("pageup") { this.turn(match pressed("pageup") || pressed("tab") && shift { true => -1, false => 1 }) }
         if pressed("f4") { if this.pane.covers() { this.closeGame() } else { this.close(this.current) } }
         if shift {
@@ -1934,10 +2180,10 @@ class Shell extends App {
     // The system keeps the last shape, so it only hears about changes.
     private fn point() {
         var next = "default"
-        let free = !this.exporter.visible && !this.palette.visible && !this.ask.visible && !this.options.visible && !this.studio.picker.visible
+        let free = !this.exporter.visible && !this.naming.visible && !this.palette.visible && !this.ask.visible && !this.options.visible && !this.studio.picker.visible
         if free && this.pane.points() { this.pane.cursor(); this.shape = ""; return }
         if !free {
-            for field in [this.palette.field, this.ask.field] { if field.visible && field.hovered { next = "text" } }
+            for field in [this.palette.field, this.ask.field, this.naming.field] { if field.visible && field.hovered { next = "text" } }
         } else if this.paged() && !this.area.writes() && this.studio.shape() != "default" { next = this.studio.shape() }
         else if this.sideEdge.used() || this.inspectorEdge.used() || this.callsEdge.used() || this.pane.edge.used() { next = "resize-x" }
         else if this.panelEdge.used() { next = "resize-y" }
@@ -1956,6 +2202,8 @@ class Shell extends App {
         // A program without a window only has its output.
         if this.wordy && this.pane.waited() > 1 && !this.pane.open { this.wordy = false; this.page(1) }
         for sheet in this.sheets { this.settle(sheet) }
+        this.followRename()
+        this.heed(dt)
         this.showStops()
         if this.missing {
             this.recheck -= delta()
@@ -2011,10 +2259,10 @@ class Shell extends App {
         this.saving = 0
         this.keys()
         this.root.update()
-        this.pane.step(dt, !this.exporter.visible && !this.palette.visible && !this.ask.visible && !this.options.visible && !this.studio.picker.visible)
+        this.pane.step(dt, !this.exporter.visible && !this.naming.visible && !this.palette.visible && !this.ask.visible && !this.options.visible && !this.studio.picker.visible)
         // After the page took the letters of this frame.
         if this.saving == 1 { this.save() } else if this.saving == 2 { this.storeAll() }
-        this.titles.follow(this.options, !this.exporter.visible && !this.palette.visible && !this.ask.visible && !this.studio.picker.visible && !this.pane.holds())
+        this.titles.follow(this.options, !this.exporter.visible && !this.naming.visible && !this.palette.visible && !this.ask.visible && !this.studio.picker.visible && !this.pane.holds())
         this.useStarts()
         this.useZones()
         this.name()
@@ -2115,7 +2363,7 @@ class Shell extends App {
         if this.wanted.visible {
             gfx.roundedRect(this.wanted.x - 3, this.wanted.y, this.wanted.width + 6, this.wanted.height, 4, gfx.Color(c.page))
             gfx.outline(this.wanted.x - 3, this.wanted.y, this.wanted.width + 6, this.wanted.height, 1, gfx.Color(match this.wanted.focused { true => c.accent, false => c.line }), 4)
-            if this.wanted.value == "" { this.look.write("Search in all files", this.wanted.x + 7, this.wanted.y, 26, c.faint) }
+            if this.wanted.value == "" { this.look.write(this.look.cut(match this.listing { "" => "Search in all files", _ => this.listing }, this.wanted.width - 14), this.wanted.x + 7, this.wanted.y, 26, match this.listing { "" => c.faint, _ => c.muted }) }
         }
         if this.pages.visible && this.pages.selected == 3 && !this.session.paused { this.look.write(this.debugHint(), this.pages.x + 14, this.pages.y + this.pages.height + 7, this.look.row(), c.muted) }
         this.pane.back()
