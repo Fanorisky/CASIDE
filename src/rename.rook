@@ -64,8 +64,8 @@ class NameBox extends parts.Part {
     var note: String = ""
     var problem: String = ""
     var busy: Bool = false
-    // Where the name is.
-    var spot: Box = Box(0, 0, 0, 0)
+    // Where the name is now.
+    var spot: fn() -> Box = fn() -> Box { return Box(0, 0, 0, 0) }
     private var tried: String = ""
     constructor(style: look.Look) {
         super(style)
@@ -77,7 +77,7 @@ class NameBox extends parts.Part {
         this.field.submitted.connect(fn(value: String) { input.claim("enter"); this.use() })
         this.add(this.field)
     }
-    fn open(old: String, spot: Box) {
+    fn open(old: String, spot: fn() -> Box) {
         this.old = old
         this.spot = spot
         this.note = ""
@@ -102,9 +102,11 @@ class NameBox extends parts.Part {
     private fn frame() -> Box {
         let wide = clamp(this.look.width(this.field.value) + 60, 280, max(280, min(520, this.width - 24)))
         let tall = match this.problem { "" => 66.0, _ => 48.0 + this.look.wrapped(this.problem, wide - 24).length * 18 }
-        var y = this.spot.y + this.spot.h + 4
-        if y + tall > this.y + this.height - 8 { y = this.spot.y - tall - 4 }
-        return Box(floor(clamp(this.spot.x - 12, this.x + 8, max(this.x + 8, this.x + this.width - wide - 8))), floor(max(this.y + 8, y)), floor(wide), tall)
+        let find = this.spot
+        let spot = find()
+        var y = spot.y + spot.h + 4
+        if y + tall > this.y + this.height - 8 { y = spot.y - tall - 4 }
+        return Box(floor(clamp(spot.x - 12, this.x + 8, max(this.x + 8, this.x + this.width - wide - 8))), floor(max(this.y + 8, y)), floor(wide), tall)
     }
     override fn arrange() {
         let box = this.frame()

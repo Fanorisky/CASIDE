@@ -776,6 +776,9 @@ class Menu extends Part {
     private var least: Float = 150
     private var first: Int = 0
     private var index: Int = -1
+    // The window it was opened in. What it belongs to moves with the size.
+    private var openWidth: Float = 0
+    private var openHeight: Float = 0
     private var atX: Float = 0
     private var atY: Float = 0
     private var waiting: Bool = false
@@ -803,6 +806,8 @@ class Menu extends Part {
         this.least = least
         this.first = 0
         this.index = -1
+        this.openWidth = this.width
+        this.openHeight = this.height
         for i in 0..items.length { if items[i].keys == "✓" { this.index = i; this.show() } }
         this.visible = items.length > 0
         this.atX = mouseX()
@@ -843,7 +848,7 @@ class Menu extends Part {
         }
     }
     override fn update() {
-        if pressed("escape") { this.visible = false; return }
+        if pressed("escape") || this.width != this.openWidth || this.height != this.openHeight { this.visible = false; return }
         if ui.typed("down") { this.step(1) }
         if ui.typed("up") { this.step(-1) }
         if pressed("enter") && this.index >= 0 { this.take(this.index); return }
@@ -887,6 +892,12 @@ class Menu extends Part {
             gfx.roundedRect(box.x + box.w - 5, box.y + 4 + tall * this.first / this.items.length, 3, max(12, tall * this.count() / this.items.length), 1.5, gfx.Color(c.faint, 0.6))
         }
     }
+}
+// Where a dialog lies: in the middle, and smaller when the window has no room for it.
+fn centered(area: Box, wide: Float, tall: Float) -> Box {
+    let w = floor(max(0, min(wide, area.w - 24)))
+    let h = floor(max(0, min(tall, area.h - 24)))
+    return Box(floor(area.x + (area.w - w) / 2), floor(area.y + (area.h - h) / 2), w, h)
 }
 // The ground of something that lies above the window.
 fn above(box: Box, c: look.Palette) {
@@ -936,11 +947,10 @@ class Ask extends Part {
     }
     private fn high() -> Float { return match this.look.touch { true => 40.0, false => 30.0 } }
     private fn frame() -> Box {
-        let wide = min(440, this.width - 24)
         var tall = 34 + this.high() + 30
         if this.text != "" { tall += 24 }
         if this.field.visible { tall += 44 }
-        return Box(floor(this.x + (this.width - wide) / 2), floor(this.y + min(120, this.height * 0.12)), floor(wide), tall)
+        return centered(Box(this.x, this.y, this.width, this.height), 440, tall)
     }
     private fn boxOf(index: Int) -> Box {
         let box = this.frame()

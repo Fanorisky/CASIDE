@@ -21,6 +21,7 @@ import time
 const LINUX = 0
 const WEB = 1
 const ANDROID = 2
+const TALL = 516
 // The ways to build an Android game.
 const TRIAL = 0
 const PLAYERS = 1
@@ -50,6 +51,8 @@ class Button {
     // 0 is quiet, 1 is the main one, 2 is chosen and 3 is a card.
     var tone: Int = 0
     var field: [ui.TextInput] = []
+    // Whether it stays below what scrolls.
+    var low: Bool = false
 }
 
 private fn files(folder: String, before: String, found: [(String, Int)]) {
@@ -130,6 +133,10 @@ class Exporter extends parts.Part {
     // Whether adb is there, which starts games on a phone.
     private var reaches: Bool = false
     private var keying: Bool = false
+    private var scroll: Float = 0
+    private var shownPhase: String = ""
+    // Cuts the text fields where the page scrolls.
+    private var holder: ui.Control = ui.Control()
     private var keyPath: String = ""
     private var slot: Int = 0
     private var building: Int = -1
@@ -155,8 +162,10 @@ class Exporter extends parts.Part {
             field.maxBytes = 4096
             field.skin = [parts.FlatSkin()]
             field.submitted.connect(fn(value: String) { input.claim("enter"); this.begin() })
-            this.add(field)
+            this.holder.add(field)
         }
+        this.holder.clipChildren = true
+        this.add(this.holder)
         this.password.secret = true
         this.second.secret = true
         this.runner.lines.connect(fn(line: (String, Bool)) {
@@ -231,6 +240,7 @@ class Exporter extends parts.Part {
         this.visible = true
         this.waiting = true
         this.current = -1
+        this.scroll = 0
         if !this.working() && this.phase != "" && !(this.phase == "done" && disk.exists(this.target)) { this.phase = "" }
         this.kinds[LINUX].known = true
         this.look2()
@@ -413,33 +423,39 @@ class Exporter extends parts.Part {
     }
 
     // The page
-    private fn tall() -> Float {
+    private fn frame() -> Box { return parts.centered(Box(this.x, this.y, this.width, this.height), 560, TALL) }
+    // What lies between the title and the buttons. It scrolls when the window is low.
+    private fn body() -> Box { let box = this.frame(); return Box(box.x, box.y + 44, box.w, max(0, box.h - 106)) }
+    private fn content() -> Float {
         let kind = this.kinds[this.chosen]
-        if kind.known && kind.lacks.length > 0 { return max(372, 226 + int(min(5, kind.lacks.length)) * 42) }
-        return match this.signs() { true => 516.0, false => 372.0 }
+        if kind.known && kind.lacks.length > 0 { return 226 + int(min(5, kind.lacks.length)) * 42 }
+        return match this.signs() { true => TALL, false => 372 }
     }
-    // Where the progress starts.
-    private fn low() -> Float { return this.frame().y + match this.signs() { true => 382.0, false => 238.0 } }
-    private fn frame() -> Box {
-        let wide = min(560, this.width - 24)
-        return Box(floor(this.x + (this.width - wide) / 2), floor(this.y + min(96, this.height * 0.1)), floor(wide), this.tall())
+    private fn limit() -> Float { return max(0, this.content() - this.frame().h) }
+    private fn bring(button: Button) {
+        if button.low { return }
+        let body = this.body()
+        this.scroll += max(0, button.box.y + button.box.h + 6 - body.y - body.h)
+        this.scroll -= max(0, body.y + 6 - button.box.y)
+        this.scroll = clamp(this.scroll, 0, this.limit())
     }
-    private fn pushTo(list: [Button], right: Float, y: Float, name: String, tone: Int, run: fn()) -> Float {
+    private fn pushTo(list: [Button], right: Float, y: Float, name: String, tone: Int, run: fn(), low: Bool = true) -> Float {
         let wide = this.look.width(name) + 28
-        list.push(Button(Box(right - wide, y, wide, 30), name, run, tone))
+        list.push(Button(Box(right - wide, y, wide, 30), name, run, tone, [], low))
         return right - wide - 8
     }
     private fn buttons() -> [Button] {
         let list: [Button] = []
         let box = this.frame()
+        let top = box.y - this.scroll
         let left = box.x + 20
         let wide = box.w - 40
         let kind = this.kinds[this.chosen]
         let each = floor((wide - 10 * (this.kinds.length - 1)) / this.kinds.length)
-        for i in 0..this.kinds.length { list.push(Button(Box(left + i * (each + 10), box.y + 52, each, 58), this.kinds[i].name, fn() { this.chosen = i }, 3)) }
+        for i in 0..this.kinds.length { list.push(Button(Box(left + i * (each + 10), top + 52, each, 58), this.kinds[i].name, fn() { this.chosen = i }, 3)) }
         if kind.known && kind.lacks.length > 0 {
             _ = this.pushTo(list, left + wide, box.y + box.h - 48, "Check again", 1, fn() { this.look2() })
-            _ = this.pushTo(list, left + wide, box.y + 178, "Copy", 0, fn() { this.copied.emit(match kind.install != "" && strings.startsWith(kind.lacks[0].hint, "sdkmanager") { true => kind.install, false => kind.lacks[0].hint }) })
+            _ = this.pushTo(list, left + wide, top + 178, "Copy", 0, fn() { this.copied.emit(match kind.install != "" && strings.startsWith(kind.lacks[0].hint, "sdkmanager") { true => kind.install, false => kind.lacks[0].hint }) }, false)
             return list
         }
         let choices = match this.chosen { 0 => ["Standard", "Machine code"], 1 => ["For players", "For testing"], _ => ["For testing", "For players", "For Google Play"] }
@@ -448,15 +464,15 @@ class Exporter extends parts.Part {
             let label = choices[i]
             let on = match this.chosen { 0 => this.fast == (i == 1), 1 => this.release == (i == 0), _ => this.way == i }
             let long = this.look.width(label) + 26
-            list.push(Button(Box(x, box.y + 128, long, 28), label, fn() { if this.chosen == LINUX { this.fast = i == 1 } else if this.chosen == WEB { this.release = i == 0 } else if !this.working() && this.way != i { this.way = i; this.phase = "" } }, match on { true => 2, false => 0 }))
+            list.push(Button(Box(x, top + 128, long, 28), label, fn() { if this.chosen == LINUX { this.fast = i == 1 } else if this.chosen == WEB { this.release = i == 0 } else if !this.working() && this.way != i { this.way = i; this.phase = "" } }, match on { true => 2, false => 0 }))
             x += long + 6
         }
-        _ = this.pushTo(list, left + wide, box.y + 186, "Change…", 0, fn() { this.browse() })
+        _ = this.pushTo(list, left + wide, top + 186, "Change…", 0, fn() { this.browse() }, false)
         if this.signs() {
             let all = this.fields()
             for i in 0..all.length {
-                list.push(Button(Box(left + 104, box.y + 228 + i * 36, wide - 104 - match i { 0 => this.look.width("Choose…") + 36, _ => 0.0 }, 30), "", fn() { this.focusing(all[i]) }, 4, [all[i]]))
-                if i == 0 { _ = this.pushTo(list, left + wide, box.y + 228, "Choose…", 0, fn() { this.browseKey() }) }
+                list.push(Button(Box(left + 104, top + 228 + i * 36, wide - 104 - match i { 0 => this.look.width("Choose…") + 36, _ => 0.0 }, 30), "", fn() { this.focusing(all[i]) }, 4, [all[i]]))
+                if i == 0 { _ = this.pushTo(list, left + wide, top + 228, "Choose…", 0, fn() { this.browseKey() }, false) }
             }
         }
         let low = box.y + box.h - 48
@@ -479,6 +495,9 @@ class Exporter extends parts.Part {
     private fn typing() -> Bool { for field in this.fields() { if field.focused { return true } } return false }
     override fn arrange() {
         if this.working() && this.typing() { this.focusing(this) }
+        let body = this.body()
+        this.holder.place(body.x, body.y, body.w, body.h)
+        this.scroll = clamp(this.scroll, 0, this.limit())
         for field in this.fields() { field.visible = false }
         for button in this.buttons() {
             for field in button.field {
@@ -492,6 +511,15 @@ class Exporter extends parts.Part {
         this.alias.placeholder = match this.newKey() { true => this.name(), false => "" }
     }
     override fn update() {
+        let last = this.current
+        this.act()
+        this.scroll = clamp(this.scroll - mouseWheelY() * 40, 0, this.limit())
+        // The news of an export is at the end.
+        if this.phase != this.shownPhase { this.shownPhase = this.phase; if this.phase != "" { this.scroll = this.limit() } }
+        let list = this.buttons()
+        if this.visible && this.current != last && this.current >= 0 && this.current < list.length { this.bring(list[this.current]) }
+    }
+    private fn act() {
         if pressed("escape") { input.claim("escape"); this.hide(); return }
         let list = this.buttons()
         if this.current >= list.length { this.current = -1 }
@@ -518,7 +546,7 @@ class Exporter extends parts.Part {
         this.current = -1
         if this.cross().contains(mouseX(), mouseY()) || !this.frame().contains(mouseX(), mouseY()) { this.hide(); return }
         for button in list {
-            if !button.box.contains(mouseX(), mouseY()) { continue }
+            if !button.box.contains(mouseX(), mouseY()) || !button.low && !this.body().contains(mouseX(), mouseY()) { continue }
             if button.field.length == 0 { this.focusing(this) }
             let run = button.run
             run()
@@ -552,6 +580,7 @@ class Exporter extends parts.Part {
         let c = this.look.colors
         gfx.rectangle(this.x, this.y, this.width, this.height, gfx.Color(0, 0.35))
         let box = this.frame()
+        let top = box.y - this.scroll
         let left = box.x + 20
         let room = box.w - 40
         parts.above(box, c)
@@ -561,9 +590,22 @@ class Exporter extends parts.Part {
         look.icon("close", cross.x + 6, cross.y + 6, 14, c.muted)
         let kind = this.kinds[this.chosen]
         let list = this.buttons()
+        this.drawButtons(list, true)
+        look.fill(left, box.y + box.h - 62, room, 1, c.line)
+        let body = this.body()
+        gfx.push()
+        gfx.clip(body.x, body.y, body.w, body.h)
+        this.drawButtons(list, false)
+        this.drawBody(kind, left, top, room)
+        gfx.pop()
+        if this.limit() > 0 { gfx.roundedRect(body.x + body.w - 7, body.y + body.h * this.scroll / (this.content() - 106), 3, body.h * body.h / (this.content() - 106), 1.5, gfx.Color(c.faint, 0.6)) }
+    }
+    private fn drawButtons(list: [Button], low: Bool) {
+        let c = this.look.colors
         for i in 0..list.length {
+            if list[i].low != low { continue }
             let area = list[i].box
-            let over = area.contains(mouseX(), mouseY())
+            let over = area.contains(mouseX(), mouseY()) && (low || this.body().contains(mouseX(), mouseY()))
             if list[i].tone == 3 {
                 let on = i == this.chosen
                 gfx.roundedRect(area.x, area.y, area.w, area.h, 6, gfx.Color(match on || over { true => c.hover, false => c.raised }))
@@ -579,16 +621,18 @@ class Exporter extends parts.Part {
                 var ground = match over { true => c.strong, false => c.press }
                 var ink = c.text
                 if list[i].tone == 1 { ground = match over { true => c.text, false => c.accent }; ink = c.frame }
-                                gfx.roundedRect(area.x, area.y, area.w, area.h, 5, gfx.Color(ground))
+                gfx.roundedRect(area.x, area.y, area.w, area.h, 5, gfx.Color(ground))
                 if list[i].tone == 2 { gfx.outline(area.x, area.y, area.w, area.h, 1, gfx.Color(c.accent), 5) }
                 this.look.write(list[i].name, area.x + 14 - match area.h < 30 { true => 1.0, false => 0.0 }, area.y, area.h, ink)
             }
             if this.current == i && list[i].tone != 4 { gfx.outline(area.x - 2, area.y - 2, area.w + 4, area.h + 4, 1.5, gfx.Color(c.text), 7) }
         }
-        look.fill(left, box.y + box.h - 62, room, 1, c.line)
+    }
+    private fn drawBody(kind: Kind, left: Float, top: Float, room: Float) {
+        let c = this.look.colors
         if kind.known && kind.lacks.length > 0 {
-            this.look.write("Install this first:", left, box.y + 128, 28, c.text)
-            var y = box.y + 156
+            this.look.write("Install this first:", left, top + 128, 28, c.text)
+            var y = top + 156
             for i in 0..int(min(5, kind.lacks.length)) {
                 this.look.write(kind.lacks[i].name, left, y, 22, c.warning)
                 this.look.note(this.look.cutNote(kind.lacks[i].hint, room - match i { 0 => 80.0, _ => 0.0 }), left, y + 20, 18, c.muted)
@@ -596,15 +640,15 @@ class Exporter extends parts.Part {
             }
             return
         }
-        this.look.write("Build", left, box.y + 128, 28, c.muted)
-        this.look.note(this.look.cutNote(this.about(), room - 104), left + 104, box.y + 158, 20, match this.chosen == LINUX && this.fast && !compiles() { true => c.warning, false => c.faint })
-        this.look.write(match this.chosen { 2 => "File", _ => "Folder" }, left, box.y + 186, 30, c.muted)
-        this.look.write(this.tail(this.targetOf(this.chosen), room - 202), left + 104, box.y + 186, 30, c.text)
+        this.look.write("Build", left, top + 128, 28, c.muted)
+        this.look.note(this.look.cutNote(this.about(), room - 104), left + 104, top + 158, 20, match this.chosen == LINUX && this.fast && !compiles() { true => c.warning, false => c.faint })
+        this.look.write(match this.chosen { 2 => "File", _ => "Folder" }, left, top + 186, 30, c.muted)
+        this.look.write(this.tail(this.targetOf(this.chosen), room - 202), left + 104, top + 186, 30, c.text)
         if this.signs() {
             let names = ["Key file", "Alias", "Password", match this.newKey() { true => "Repeat it", false => "Key password" }]
-            for i in 0..4 { this.look.write(names[i], left, box.y + 228 + i * 36, 30, c.muted) }
+            for i in 0..4 { this.look.write(names[i], left, top + 228 + i * 36, 30, c.muted) }
         }
-        let y = this.low()
+        let y = top + match this.signs() { true => 382, false => 238 }
         if this.phase == "" || this.phaseOf != this.chosen { return }
         if this.phase == "working" {
             this.look.write("${match this.keying { true => "Making the key", false => "Exporting" }}… ${int((time.monotonicMillis() - this.began) / 1000)} s", left, y, 24, c.text)

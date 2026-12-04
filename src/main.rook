@@ -958,7 +958,7 @@ class Shell extends App {
                 this.messageTime = 0
                 this.area.endCall()
                 this.area.suggest([])
-                this.naming.open(this.wordAt(document, caret), this.area.boxAt(code.Place(caret.line, found[0].from)))
+                this.naming.open(this.wordAt(document, caret), fn() -> Box { return this.area.boxAt(code.Place(caret.line, found[0].from)) })
                 this.root.focus.focus(this.naming.field)
                 this.service.uses(sheet.path, caret.line, caret.column, fn(spans: [service.Span]) {
                     this.naming.note = "Changes ${rename.count(spans.length, "place", "places")} in ${rename.count(rename.files(spans).length, "file", "files")}"
@@ -2498,7 +2498,10 @@ fn main() {
     match setting("CASIDE_SIZE") {
         "phone" => { width = 772; height = 360; scale = 2 }
         "laptop" => { width = 1807; height = 910 }
-        _ => {}
+        _ => {
+            let sides = strings.split(setting("CASIDE_SIZE"), "x")
+            if sides.length == 2 { width = strings.parseInt(sides[0]) ?? width; height = strings.parseInt(sides[1]) ?? height }
+        }
     }
     let config = GameConfig(width, height, "CASIDE", scale)
     config.resizable = true
