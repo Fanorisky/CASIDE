@@ -609,20 +609,20 @@ class Exporter extends parts.Part {
             if list[i].tone == 3 {
                 let on = i == this.chosen
                 gfx.roundedRect(area.x, area.y, area.w, area.h, 6, gfx.Color(match on || over { true => c.hover, false => c.raised }))
-                gfx.outline(area.x, area.y, area.w, area.h, match on { true => 1.5, false => 1.0 }, gfx.Color(match on { true => c.accent, false => c.line }), 6)
-                look.icon(this.kinds[i].icon, area.x + 16, area.y + 19, 20, match on { true => c.accent, false => c.muted })
+                gfx.outline(area.x, area.y, area.w, area.h, match on { true => 1.5, false => 1.0 }, gfx.Color(match on { true => c.mark, false => c.line }), 6)
+                look.icon(this.kinds[i].icon, area.x + 16, area.y + 19, 20, match on { true => c.text, false => c.muted })
                 let state = this.state(this.kinds[i])
                 this.look.write(list[i].name, area.x + 50, area.y + 9, 20, c.text)
                 this.look.note(state.0, area.x + 50, area.y + 29, 20, state.1)
             } else if list[i].tone == 4 {
                 gfx.roundedRect(area.x, area.y, area.w, area.h, 4, gfx.Color(c.page))
-                gfx.outline(area.x, area.y, area.w, area.h, 1, gfx.Color(match list[i].field[0].focused { true => c.accent, false => c.line }), 4)
+                gfx.outline(area.x, area.y, area.w, area.h, 1, gfx.Color(match list[i].field[0].focused { true => c.mark, false => c.line }), 4)
             } else {
                 var ground = match over { true => c.strong, false => c.press }
                 var ink = c.text
                 if list[i].tone == 1 { ground = match over { true => c.text, false => c.accent }; ink = c.frame }
                 gfx.roundedRect(area.x, area.y, area.w, area.h, 5, gfx.Color(ground))
-                if list[i].tone == 2 { gfx.outline(area.x, area.y, area.w, area.h, 1, gfx.Color(c.accent), 5) }
+                if list[i].tone == 2 { gfx.outline(area.x, area.y, area.w, area.h, 1, gfx.Color(c.mark), 5) }
                 this.look.write(list[i].name, area.x + 14 - match area.h < 30 { true => 1.0, false => 0.0 }, area.y, area.h, ink)
             }
             if this.current == i && list[i].tone != 4 { gfx.outline(area.x - 2, area.y - 2, area.w + 4, area.h + 4, 1.5, gfx.Color(c.text), 7) }
@@ -657,7 +657,7 @@ class Exporter extends parts.Part {
             let at = (time.monotonicMillis() % 1400) / 1400.0
             gfx.rectangle(left, y + 52, room, 2, gfx.Color(c.line))
             let from = max(0, at * (room + long) - long)
-            gfx.rectangle(left + from, y + 52, min(room, at * (room + long)) - from, 2, gfx.Color(c.accent))
+            gfx.rectangle(left + from, y + 52, min(room, at * (room + long)) - from, 2, gfx.Color(c.mark))
         } else if this.phase == "done" {
             look.icon("check", left, y + 4, 16, c.good)
             this.look.write("Exported, ${sizeText(this.size)}", left + 26, y, 24, c.text)

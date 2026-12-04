@@ -444,7 +444,7 @@ class Inspector extends parts.Part {
             } else {
                 gfx.roundedRect(box.x, box.y, box.w, box.h, 4, gfx.Color(c.page))
                 let active = this.editing == index
-                gfx.outline(box.x, box.y, box.w, box.h, 1, gfx.Color(match active { true => c.accent, false => match this.over(box) { true => c.strong, false => c.line } }), 4)
+                gfx.outline(box.x, box.y, box.w, box.h, 1, gfx.Color(match active { true => c.mark, false => match this.over(box) { true => c.strong, false => c.line } }), 4)
                 var left = box.x + 8
                 if row.kind == COLOR && isColor(row.value) && !active {
                     let shade = tint(row.value)

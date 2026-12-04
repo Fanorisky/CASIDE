@@ -228,10 +228,10 @@ class Outline extends parts.Part {
         for b in this.books { this.drawTreeOf(b) }
         let middle = this.middle()
         let near = this.dividing || this.hovered && abs(mouseY() - middle) <= 3
-        look.fill(this.x, middle, this.width, match near { true => 2.0, false => 1.0 }, match near { true => c.accent, false => c.line })
+        look.fill(this.x, middle, this.width, match near { true => 2.0, false => 1.0 }, match near { true => c.mark, false => c.line })
         this.look.note("Add", this.x + 14, middle + 3, 28, c.muted)
         gfx.roundedRect(this.x + 8, middle + 32, this.width - 16, 24, 5, gfx.Color(c.page))
-        gfx.outline(this.x + 8, middle + 32, this.width - 16, 24, 1, gfx.Color(match this.field.focused { true => c.accent, false => c.line }), 5)
+        gfx.outline(this.x + 8, middle + 32, this.width - 16, 24, 1, gfx.Color(match this.field.focused { true => c.mark, false => c.line }), 5)
         look.icon("search", this.x + 14, middle + 38, 12, c.faint)
         if this.field.value == "" { this.look.write("Search", this.x + 36, middle + 32, 24, c.faint) }
         gfx.push()
@@ -262,7 +262,7 @@ class Outline extends parts.Part {
             if y + row < this.top() || y > this.middle() { continue }
             let line = this.lines[i]
             let chosen = collections.contains(b.chosen, line.key)
-            if chosen { look.fill(this.x, y, this.width, row, c.chosen); look.fill(this.x, y, 2, row, c.accent) }
+            if chosen { look.fill(this.x, y, this.width, row, c.chosen); look.fill(this.x, y, 2, row, c.mark) }
             else if b.over == line.key { look.fill(this.x, y, this.width, row, c.hover) }
             for level in 0..line.depth { look.fill(this.x + 14 + level * 14, y, 1, row, c.line) }
             let x = this.x + 8 + line.depth * 14
@@ -277,8 +277,8 @@ class Outline extends parts.Part {
         for place in this.into {
             let y = floor(this.top() + place.2 - this.scroll)
             let inside = place.3 > 0 && place.1 > 0 && this.at(y + 2) < this.lines.length && this.lines[int(clamp(this.at(y + 2), 0, this.lines.length - 1))].key == place.0
-            if inside { gfx.outline(this.x + 4, y, this.width - 8, row, 1.5, gfx.Color(c.accent), 4) }
-            else { look.fill(this.x + 10 + place.3 * 14, y - 1, this.width - 20 - place.3 * 14, 2, c.accent) }
+            if inside { gfx.outline(this.x + 4, y, this.width - 8, row, 1.5, gfx.Color(c.mark), 4) }
+            else { look.fill(this.x + 10 + place.3 * 14, y - 1, this.width - 20 - place.3 * 14, 2, c.mark) }
         }
         gfx.pop()
         var broken = false

@@ -95,7 +95,7 @@ class Studio {
         this.rightEdge = parts.Edge(style, true)
         this.splitEdge = parts.Edge(style, true)
         this.leftEdge.moved.connect(fn(by: Float) { this.left = clamp(this.left + by, 150, 420) })
-        this.rightEdge.moved.connect(fn(by: Float) { this.right = clamp(this.right - by, 240, 520) })
+        this.rightEdge.moved.connect(fn(by: Float) { this.right = clamp(this.pages.width - by, 240, 520) })
         this.pages.focus = fn(control: ui.Control) { let focus = this.focus; focus(control) }
         this.pages.asked.connect(fn(hits: [parts.Hit]) {
             for box in this.pages.spot { this.pages.spot = []; let menu = this.menu; menu(Vec2(box.x, box.y + box.h + 3), hits, box.w); return }

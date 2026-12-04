@@ -487,7 +487,7 @@ class Panel extends parts.Part {
         }
         gfx.roundedRect(box.x, box.y, box.w, box.h, 5, gfx.Color(c.page))
         let gripped = this.gripped.length > 0 && this.gripped[0].mark == cell.mark && this.changing && this.heldRow < this.rows.length && this.rows[this.heldRow] == row
-        gfx.outline(box.x, box.y, box.w, box.h, 1, gfx.Color(match active || gripped { true => c.accent, false => match near { true => c.strong, false => c.line } }), 5)
+        gfx.outline(box.x, box.y, box.w, box.h, 1, gfx.Color(match active || gripped { true => c.mark, false => match near { true => c.strong, false => c.line } }), 5)
         let text = this.textBox(cell, box)
         if cell.kind == COLOR {
             let shown = match cell.tint { "" => match cell.value { "" => cell.ghost, _ => cell.value }, _ => cell.tint }
@@ -665,7 +665,7 @@ class Picker extends parts.Part {
         gfx.ring(plane.x + 6 + this.alpha * 208, plane.y + 167, 6, 2, gfx.Color(0xffffff))
         swatch(Box(box.x + 12, box.y + 196, 24, 24), this.text(), c)
         gfx.roundedRect(this.field.x - 2, this.field.y, this.field.width + 4, 24, 5, gfx.Color(c.page))
-        gfx.outline(this.field.x - 2, this.field.y, this.field.width + 4, 24, 1, gfx.Color(match this.field.focused { true => c.accent, false => c.line }), 5)
+        gfx.outline(this.field.x - 2, this.field.y, this.field.width + 4, 24, 1, gfx.Color(match this.field.focused { true => c.mark, false => c.line }), 5)
         if this.names.length == 0 { return }
         look.fill(box.x + 1, box.y + 230, box.w - 2, 1, c.line)
         for i in 0..this.many() {

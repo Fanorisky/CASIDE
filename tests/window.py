@@ -725,6 +725,34 @@ def closes_the_side(w):
     assert preferences(w)["sideShown"] and abs(preferences(w)["side"] - 300) < 4, preferences(w)
 
 
+def slide(*points):
+    return [f"mouse={points[0]}", "HOLD", *[f"mouse={point} mouse1" for point in points], f"mouse={points[-1]}"]
+
+
+def changes_sizes_without_selecting(w):
+    # The lines reach a little over the text. It keeps its cursor.
+    w.play("down", *slide("251,180", "300,200", "340,230"), 3, "text=//side", "ctrl s")
+    assert w.main.read_text() == MAIN.replace("fn main", "//sidefn main") and preferences(w)["side"] > 320
+    w.main.write_text(MAIN)
+    w.play("ctrl home", "down", "ctrl j", 5, *slide("600,688", "700,300", "800,160"), 3, "text=//panel", "ctrl s")
+    assert w.main.read_text() == MAIN.replace("fn main", "//panelfn main") and preferences(w)["panel"] > 560
+
+
+def changes_the_game_without_selecting(w):
+    played(w)
+    w.play("ctrl shift p", "text=run%20beside", 5, "enter", 5, "ctrl f5", 200, "shift escape", *slide("1025,300", "900,200", "500,130"), 3, "text=//", "ctrl s", 5)
+    assert w.main.read_text() == "//" + PLAYED and w.session()["share"] > 0.7, w.session()
+
+
+def keeps_room_for_files(w):
+    w.play("ctrl j", 5, *slide("600,690", "600,400", "600,200"), 5)
+    chosen = preferences(w)["panel"]
+    assert chosen > 580
+    w.environment["CASIDE_SIZE"] = "1280x606"
+    w.play("mouse=700,158", "mouse=700,158 mouse1", 3, "text=//low", "ctrl s")
+    assert w.main.read_text() == MAIN.replace('("hello")', '("hello")//low') and preferences(w)["panel"] == chosen
+
+
 def returns_to_the_start(w):
     draft = "// not saved yet\n"
     w.play("text=" + draft.strip().replace(" ", "%20"), "enter", 3, *menu(28, 388), 5, "ctrl n", "ctrl s", "f5", "ctrl j", "ctrl b", "text=x", 20)
@@ -1000,7 +1028,7 @@ def run(test):
             return f"{test.__name__}:{error.__traceback__.tb_next.tb_lineno}: {error!r}"[:600]
 
 
-tests = [changes_names, keeps_open_files_open, refuses_names, lists_uses, exports_for_linux, keeps_the_last_export, saves_before_exports, stops_exports, names_missing_tools, exports_for_the_web, exports_for_android, makes_keys, signs_releases, fits_low_windows, runs_menus, closes_the_side, returns_to_the_start, sorts_tabs, returns_to_games, shows_games_in_a_tab, shows_games_beside_the_files, survives_broken_games, looks_like_the_game, keeps_pages, changes_one_attribute, moves_elements, adds_elements, changes_styles, starts_pages, joins_text_and_picture, keeps_unsaved_pages, opens_broken_pages, changes_files_beside_brackets, survives_empty_lists, changes_found_text, keeps_the_palette_open, edits_lines, erases_where_the_cursor_is, switches_files, goes_back, finds_again, saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
+tests = [changes_names, keeps_open_files_open, refuses_names, lists_uses, exports_for_linux, keeps_the_last_export, saves_before_exports, stops_exports, names_missing_tools, exports_for_the_web, exports_for_android, makes_keys, signs_releases, fits_low_windows, runs_menus, closes_the_side, changes_sizes_without_selecting, changes_the_game_without_selecting, keeps_room_for_files, returns_to_the_start, sorts_tabs, returns_to_games, shows_games_in_a_tab, shows_games_beside_the_files, survives_broken_games, looks_like_the_game, keeps_pages, changes_one_attribute, moves_elements, adds_elements, changes_styles, starts_pages, joins_text_and_picture, keeps_unsaved_pages, opens_broken_pages, changes_files_beside_brackets, survives_empty_lists, changes_found_text, keeps_the_palette_open, edits_lines, erases_where_the_cursor_is, switches_files, goes_back, finds_again, saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
          pauses_programs, debugs_new_code, stops_programs, completes, marks_shaders, marks_tables, marks_pages, copies_from_broken_pages, finds_templates, completes_shaders, formats, jumps, paints, fills_and_undoes, places_things, moves_and_edits_things, types_fast, makes_levels, switches_to_text, keeps_unsaved_levels]
 wanted = sys.argv[2:]
 with concurrent.futures.ThreadPoolExecutor(4) as pool:

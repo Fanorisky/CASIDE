@@ -1719,11 +1719,11 @@ class Shell extends App {
         let style = this.look
         style.colors = match this.bright { true => look.light(), false => look.dark() }
         let c = style.colors
-        this.root.theme.focus = c.accent
+        this.root.theme.focus = c.mark
         this.area.colors = c.code
         this.play.tint = c.good
         this.root.theme.foreground = c.text
-        this.root.theme.accent = c.accent
+        this.root.theme.accent = c.mark
         this.root.theme.field = c.page
         this.markPage()
     }
@@ -1827,7 +1827,7 @@ class Shell extends App {
             this.root.focus.focus(this.ask.field)
         })
         this.inspectorEdge.moved.connect(fn(by: Float) {
-            let next = match this.inspectorShown { true => this.inspectorWidth, false => 0.0 } - by
+            let next = match this.inspectorShown { true => this.inspector.width, false => 0.0 } - by
             this.inspectorShown = next >= 100
             if this.inspectorShown { this.inspectorWidth = clamp(next, 200, 520) }
         })
@@ -1861,15 +1861,15 @@ class Shell extends App {
         this.output.picked.connect(fn(line: String) { this.follow(line) })
         // Pulled far enough, they close. The same edge opens them again.
         this.sideEdge.moved.connect(fn(by: Float) {
-            let next = match this.sideShown { true => this.sideWidth, false => 0.0 } + by
+            let next = match this.sideShown { true => this.sideNow(), false => 0.0 } + by
             this.sideShown = next >= 80
-            if this.sideShown { this.sideWidth = clamp(next, 160, max(160, min(600, canvasWidth() - 480))) }
+            if this.sideShown { this.sideWidth = clamp(next, 160, this.sideMost()) }
         })
         this.sideEdge.again.connect(fn(on: Bool) { this.sideShown = true; this.sideWidth = 248 })
         this.panelEdge.moved.connect(fn(by: Float) {
-            let next = match this.panelShown { true => this.panelHeight, false => 0.0 } - by
+            let next = match this.panelShown { true => this.panelNow(), false => 0.0 } - by
             this.panelShown = next >= 50
-            if this.panelShown { this.panelHeight = clamp(next, 100, max(100, canvasHeight() - 240)) }
+            if this.panelShown { this.panelHeight = clamp(next, 100, this.panelMost()) }
         })
         this.panelEdge.again.connect(fn(on: Bool) { this.panelShown = true; this.panelHeight = 196 })
         this.titles.opened.connect(fn(index: Int) { this.openMenu(index) })
@@ -1910,7 +1910,7 @@ class Shell extends App {
         this.session.stood.connect(fn(frame: debug.Frame) { this.stand(frame) })
         this.area.menued.connect(fn(on: Bool) { this.textMenu() })
         this.area.stopped.connect(fn(line: Int) { this.toggleStop(line) })
-        this.callsEdge.moved.connect(fn(by: Float) { this.callsWidth = clamp(this.callsWidth + by, 180, 900) })
+        this.callsEdge.moved.connect(fn(by: Float) { this.callsWidth = clamp(this.calls.width + by, 180, 900) })
         this.add.clicked.connect(fn(on: Bool) { this.treeMenu([]) })
         this.more.clicked.connect(fn(on: Bool) { this.openMenus() })
         this.palette.closed.connect(fn(on: Bool) { this.focusPage() })
@@ -1960,6 +1960,11 @@ class Shell extends App {
 
     private fn covers() -> [ui.Control] { let list: [ui.Control] = [this.studio.picker, this.exporter, this.naming, this.palette, this.options, this.ask]; return list }
     private fn compact() -> Bool { return canvasWidth() < 900 }
+    // The sizes that fit now. The chosen ones come back with a larger window.
+    private fn sideMost() -> Float { return max(160, min(600, display.safeArea().w - 480)) }
+    private fn sideNow() -> Float { return min(this.sideWidth, this.sideMost()) }
+    private fn panelMost() -> Float { return max(100, display.safeArea().h - 280) }
+    private fn panelNow() -> Float { return min(this.panelHeight, this.panelMost()) }
     private fn arrange() {
         let safe = display.safeArea()
         let compact = this.compact()
@@ -2038,7 +2043,7 @@ class Shell extends App {
         this.sideEdge.closed = !this.tree.visible
         this.sideEdge.place(left - 3, top, 7, bottom - top)
         if this.tree.visible {
-            let wide = match compact { true => min(300, safe.w * 0.7), false => this.sideWidth }
+            let wide = match compact { true => min(300, safe.w * 0.7), false => this.sideNow() }
             this.tree.place(left, top + 32, wide, bottom - top - 32)
             this.add.place(left + wide - 34, top + 2, 28, 28)
             if !compact { left += wide; this.sideEdge.place(left - 3, top, 7, bottom - top); left += 1 }
@@ -2046,7 +2051,7 @@ class Shell extends App {
         var width = safe.x + safe.w - left
         var low = bottom
         let panel = has && match compact { true => this.sheet, false => this.panelShown }
-        let tall = match compact { true => floor(safe.h * 0.45), false => this.panelHeight }
+        let tall = match compact { true => floor(safe.h * 0.45), false => this.panelNow() }
         let titles = match compact { true => 40.0, false => 32.0 }
         this.panelEdge.visible = has && !compact
         this.panelEdge.closed = !panel
@@ -2077,7 +2082,8 @@ class Shell extends App {
         }
         let tab = match compact { true => 40.0, false => 34.0 }
         if compact && this.pane.where == "beside" { this.pane.where = "tab" }
-        let own = floor(width * this.pane.share)
+        this.pane.total = width
+        let own = floor(clamp(width * this.pane.share, min(280, width / 2), max(width / 2, width - 240)))
         let covered = this.pane.covers()
         this.pane.stopped = this.session.paused
         if this.pane.filling { this.pane.place(Box(0, 0, canvasWidth(), canvasHeight()), tab, compact) }
@@ -2280,7 +2286,10 @@ class Shell extends App {
         this.arrange()
         this.saving = 0
         this.keys()
+        let before = this.root.focus.holder()
         this.root.update()
+        // Changing a size leaves the keyboard where it was.
+        if pressed("mouse1") && !this.root.focus.focused() && this.look.gripped(mouseX(), mouseY()) { for control in before { this.root.focus.focus(control) } }
         this.pane.step(dt, !this.exporter.visible && !this.naming.visible && !this.palette.visible && !this.ask.visible && !this.options.visible && !this.studio.picker.visible)
         // After the page took the letters of this frame.
         if this.saving == 1 { this.save() } else if this.saving == 2 { this.storeAll() }
@@ -2375,7 +2384,7 @@ class Shell extends App {
         if !this.finder.visible { this.look.write(this.look.cut(match this.project { "" => "CASIDE", _ => path.name(this.project) }, max(0, this.ending - this.starting - 16)), this.starting + 8, safe.y, head, c.text) }
         if foot > 0 { this.status(safe.y + safe.h - foot, 0, canvasWidth()) }
         if this.tree.visible && !compact {
-            look.fill(safe.x, safe.y + head, this.sideWidth, safe.h - head - foot, c.side)
+            look.fill(safe.x, safe.y + head, this.sideNow(), safe.h - head - foot, c.side)
             this.look.note("Files", safe.x + 14, safe.y + head + 2, 28, c.muted)
         }
         if this.pages.visible {
@@ -2384,7 +2393,7 @@ class Shell extends App {
         }
         if this.wanted.visible {
             gfx.roundedRect(this.wanted.x - 3, this.wanted.y, this.wanted.width + 6, this.wanted.height, 4, gfx.Color(c.page))
-            gfx.outline(this.wanted.x - 3, this.wanted.y, this.wanted.width + 6, this.wanted.height, 1, gfx.Color(match this.wanted.focused { true => c.accent, false => c.line }), 4)
+            gfx.outline(this.wanted.x - 3, this.wanted.y, this.wanted.width + 6, this.wanted.height, 1, gfx.Color(match this.wanted.focused { true => c.mark, false => c.line }), 4)
             if this.wanted.value == "" { this.look.write(this.look.cut(match this.listing { "" => "Search in all files", _ => this.listing }, this.wanted.width - 14), this.wanted.x + 7, this.wanted.y, 26, match this.listing { "" => c.faint, _ => c.muted }) }
         }
         if this.pages.visible && this.pages.selected == 3 && !this.session.paused { this.look.write(this.debugHint(), this.pages.x + 14, this.pages.y + this.pages.height + 7, this.look.row(), c.muted) }

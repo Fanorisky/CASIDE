@@ -19,6 +19,8 @@ class Palette {
     var muted: Int = 0x9196a0
     var faint: Int = 0x646973
     var accent: Int = 0x3db7a0
+    // Lines around and below what is in use.
+    var mark: Int = 0x868b95
     var error: Int = 0xe5685f
     var warning: Int = 0xd9a441
     var good: Int = 0x63b478
@@ -34,7 +36,7 @@ fn light() -> Palette {
     p.frame = 0xeceef0; p.side = 0xf4f5f6; p.page = 0xffffff; p.raised = 0xffffff
     p.line = 0xdcdfe3; p.strong = 0xb9bec6; p.hover = 0xe6e8eb; p.press = 0xd9dce0; p.chosen = 0xdde3e6
     p.text = 0x24272c; p.muted = 0x5c626c; p.faint = 0x8d939d
-    p.accent = 0x0c8a75; p.error = 0xc63d34; p.warning = 0x9a6a00; p.good = 0x2f8546
+    p.accent = 0x0c8a75; p.mark = 0x747a84; p.error = 0xc63d34; p.warning = 0x9a6a00; p.good = 0x2f8546
     p.picture = 0x8650ad; p.sound = 0xb0582a; p.data = 0x8a6a10
     p.code = [0x24272c, 0x858c96, 0x44791f, 0xa8510f, 0x2f5fc4, 0x0d7f73, 0x7d5a00, 0x8b3fae]
     return p
@@ -47,6 +49,10 @@ class Look {
     var mono: [fonts.Font] = []
     // Whether fingers use it: rows and buttons get larger.
     var touch: Bool = false
+    // The lines that change sizes. What lies below them does not get their clicks.
+    var grips: [fn(Float, Float) -> Bool] = []
+
+    fn gripped(x: Float, y: Float) -> Bool { for grip in this.grips { if grip(x, y) { return true } } return false }
 
     fn row() -> Float { return match this.touch { true => 36.0, false => 24.0 } }
     fn write(value: String, x: Float, y: Float, height: Float, color: Int) { put(this.plain[0], value, x, y, height, color) }

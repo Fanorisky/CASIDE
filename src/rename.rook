@@ -123,7 +123,7 @@ class NameBox extends parts.Part {
         let box = this.frame()
         parts.above(box, c)
         gfx.roundedRect(this.field.x - 4, this.field.y, this.field.width + 8, this.field.height, 4, gfx.Color(c.page))
-        gfx.outline(this.field.x - 4, this.field.y, this.field.width + 8, this.field.height, 1, gfx.Color(match this.problem { "" => c.accent, _ => c.error }), 4)
+        gfx.outline(this.field.x - 4, this.field.y, this.field.width + 8, this.field.height, 1, gfx.Color(match this.problem { "" => c.mark, _ => c.error }), 4)
         if this.problem != "" {
             let lines = this.lines()
             for i in 0..lines.length { this.look.note(lines[i], box.x + 12, box.y + 40 + i * 18, 18, c.error) }

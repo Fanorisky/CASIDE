@@ -16,11 +16,12 @@ class Part extends ui.Control {
     private var keyed: Bool = false
     constructor(style: look.Look) { super(); this.look = style }
     protected override fn staysInside() -> Bool { return true }
+    override fn hit(px: Float, py: Float) -> Bool { return super.hit(px, py) && (this.modal || !this.look.gripped(px, py)) }
     override fn focusEntered() { this.keyed = true }
     // The ring for people who use the keyboard. A click shows none.
     protected fn ring(box: Box) {
         if !this.focused || down("mouse1") { this.keyed = false }
-        if this.keyed { gfx.outline(box.x + 1, box.y + 1, box.w - 2, box.h - 2, 1.5, gfx.Color(this.look.colors.accent), 4) }
+        if this.keyed { gfx.outline(box.x + 1, box.y + 1, box.w - 2, box.h - 2, 1.5, gfx.Color(this.look.colors.mark), 4) }
     }
     protected fn over(box: Box) -> Bool { return this.hovered && box.contains(mouseX(), mouseY()) }
 }
@@ -234,7 +235,7 @@ class FileTabs extends Part {
             let over = this.over(box)
             if current {
                 look.fill(box.x, box.y, box.w, box.h, c.page)
-                look.fill(box.x, box.y, box.w, 1, c.accent)
+                look.fill(box.x, box.y, box.w, 1, c.mark)
             } else if over { look.fill(box.x, box.y, box.w, box.h - 1, c.hover) }
             look.fill(box.x + box.w - 1, box.y, 1, box.h, c.line)
             let kind = picture(this.name(i), c)
@@ -435,7 +436,7 @@ class PageTabs extends Part {
                 gfx.roundedRect(x, floor(box.y + box.h / 2 - 8), wide, 16, 8, gfx.Color(c.press))
                 this.look.note(count, x + 5, floor(box.y + box.h / 2 - 8), 16, c.text)
             }
-            if current { look.fill(box.x + 10, box.y + box.h - 2, box.w - 20, 2, c.accent) }
+            if current { look.fill(box.x + 10, box.y + box.h - 2, box.w - 20, 2, c.mark) }
         }
         if this.focused { this.ring(this.boxOf(this.selected)) }
     }
@@ -580,7 +581,14 @@ class Edge extends Part {
     private var last: Float = 0
     private var dragging: Bool = false
     private var clock: Float = 1
-    constructor(style: look.Look, vertical: Bool) { super(style); this.vertical = vertical; this.focusable = false }
+    constructor(style: look.Look, vertical: Bool) { 
+        super(style)
+        this.vertical = vertical
+        this.focusable = false
+        style.grips.push(fn(x: Float, y: Float) -> Bool { return this.visible && this.covers(x, y) })
+    }
+    private fn covers(x: Float, y: Float) -> Bool { return x >= this.x && y >= this.y && x < this.x + this.width && y < this.y + this.height }
+    override fn hit(px: Float, py: Float) -> Bool { return this.visible && this.covers(px, py) }
     fn used() -> Bool { return this.visible && (this.hovered || this.dragging) }
     fn busy() -> Bool { return this.visible && this.dragging }
     override fn holdsPointer() -> Bool { return true }
@@ -602,7 +610,7 @@ class Edge extends Part {
         let c = this.look.colors
         let lit = this.hovered || this.dragging
         if this.closed && !lit { return }
-        let color = match lit { true => c.accent, false => c.line }
+        let color = match lit { true => c.mark, false => c.line }
         let size = match lit { true => 2.0, false => 1.0 }
         if this.vertical { look.fill(floor(this.x + this.width / 2), this.y, size, this.height, color) }
         else { look.fill(this.x, floor(this.y + this.height / 2), this.width, size, color) }
@@ -619,7 +627,7 @@ class PageSkin extends ui.Skin {
         own.surface = c.raised
         own.foreground = c.text
         own.muted = c.faint
-        own.accent = c.accent
+        own.accent = c.mark
         own.hover = c.press
         own.typeface = theme.typeface
         return own
@@ -985,7 +993,7 @@ class Ask extends Part {
         if this.text != "" { this.look.note(this.look.cut(this.text, box.w - 36), box.x + 18, box.y + 38, 20, c.muted) }
         if this.field.visible {
             gfx.roundedRect(this.field.x - 4, this.field.y, this.field.width + 8, this.field.height, 4, gfx.Color(c.page))
-            gfx.outline(this.field.x - 4, this.field.y, this.field.width + 8, this.field.height, 1, gfx.Color(c.accent), 4)
+            gfx.outline(this.field.x - 4, this.field.y, this.field.width + 8, this.field.height, 1, gfx.Color(c.mark), 4)
         }
         for i in 0..this.choices.length {
             let area = this.boxOf(i)
@@ -1113,7 +1121,7 @@ class FindBar extends Part {
         above(Box(this.x, this.y, this.width, this.height), c)
         for field in [this.words, this.other] {
             gfx.roundedRect(field.x - 3, field.y, field.width + 6, field.height, 4, gfx.Color(c.page))
-            if field.focused { gfx.outline(field.x - 3, field.y, field.width + 6, field.height, 1, gfx.Color(c.accent), 4) }
+            if field.focused { gfx.outline(field.x - 3, field.y, field.width + 6, field.height, 1, gfx.Color(c.mark), 4) }
         }
         if this.words.value == "" { this.look.write("Find", this.words.x + 7, this.words.y, 26, c.faint) }
         if this.other.value == "" { this.look.write("Replace with", this.other.x + 7, this.other.y, 26, c.faint) }
@@ -1177,6 +1185,7 @@ class CodePage extends code.CodeArea {
         let pair = this.brackets()
         if pair.length == 2 { this.goTo(pair[1].line, pair[1].column) }
     }
+    override fn hit(px: Float, py: Float) -> Bool { return super.hit(px, py) && !this.look.gripped(px, py) }
     override fn gutter() -> Float { return super.gutter() + 14 }
     private fn beside(x: Float) -> Bool { return !this.look.touch && x < this.x + this.gutter() - 4 }
     private fn lineAt(y: Float) -> Int {
@@ -1271,7 +1280,7 @@ class CodePage extends code.CodeArea {
             let box = this.boxAt(place)
             if box.y < this.y - box.h || box.y > this.y + this.height { continue }
             let end = this.boxAt(code.Place(place.line, place.column + this.usesLength))
-            gfx.roundedRect(box.x - 1, box.y + 1, end.x - box.x + 2, box.h - 2, 3, gfx.Color(this.look.colors.accent, 0.18))
+            gfx.roundedRect(box.x - 1, box.y + 1, end.x - box.x + 2, box.h - 2, 3, gfx.Color(this.look.colors.mark, 0.18))
         }
     }
     // The parameters above the line, or below it if there is no room. The suggestions come first.
@@ -1310,7 +1319,7 @@ class CodePage extends code.CodeArea {
         // Drawn twice, half a pixel apart, it looks bold.
         font.draw(part, start, y, gfx.Color(c.text))
         font.draw(part, start + 0.5, y, gfx.Color(c.text))
-        gfx.rectangle(start, box.y + box.h - 5, font.width(part), 1.5, gfx.Color(c.accent))
+        gfx.rectangle(start, box.y + box.h - 5, font.width(part), 1.5, gfx.Color(c.mark))
     }
     private fn standing(line: Int) {
         let c = this.look.colors
