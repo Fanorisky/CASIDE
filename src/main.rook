@@ -233,7 +233,7 @@ class Shell extends App {
         let folders: [parts.Entry] = []
         let files: [parts.Entry] = []
         for name in match fs.list(folder) { Ok(value) => value, Err(_) => [] } {
-            if name == ".git" || name == ".caside" || strings.endsWith(name, ".caside-new") { continue }
+            if name == ".git" || name == ".caside" || strings.contains(name, ".caside-new") { continue }
             let full = path.join(folder, name)
             if disk.isFolder(full) { folders.push(parts.Entry(name, full, true)) } else { files.push(parts.Entry(name, full, false)) }
         }
@@ -269,6 +269,19 @@ class Shell extends App {
             if entry.folder && !strings.startsWith(entry.name, ".") { hits.push(parts.Hit(entry.name, "", "", fn() { this.pickFolder(title, choice, entry.path, done) }, "folder")) }
         }
         this.palette.open("${title}: ${path.name(folder)}", hits)
+        this.root.focus.focus(this.palette.field)
+    }
+    private fn pickKey(folder: String) {
+        let hits: [parts.Hit] = []
+        let above = path.parent(folder)
+        if above != "" && above != folder { hits.push(parts.Hit("..", above, "", fn() { this.pickKey(above) }, "folder")) }
+        for entry in this.read(folder) {
+            if entry.folder { hits.push(parts.Hit(entry.name, "", "", fn() { this.pickKey(entry.path) }, "folder")) }
+            for ending in [".jks", ".keystore", ".p12", ".pfx"] {
+                if !entry.folder && strings.endsWith(strings.lower(entry.name), ending) { hits.push(parts.Hit(entry.name, "", "", fn() { this.exporter.key.value = entry.path; this.exportGame() }, "file")) }
+            }
+        }
+        this.palette.open("The key that signs the game: ${path.name(folder)}", hits)
         this.root.focus.focus(this.palette.field)
     }
     private fn home() -> String {
@@ -1607,7 +1620,7 @@ class Shell extends App {
     // Text that is not saved yet also stays, so closing the window never loses it.
     private fn keep() {
         if this.project == "" { return }
-        var state = "${this.current} ${this.pane.where} ${this.pane.known} ${this.pane.format} ${this.pane.share} ${this.exporter.base} ${this.exporter.chosen} ${this.exporter.fast} ${strings.join(this.exporter.made, " ")}"
+        var state = "${this.current} ${this.pane.where} ${this.pane.known} ${this.pane.format} ${this.pane.share} ${this.exporter.base} ${this.exporter.chosen} ${this.exporter.fast} ${this.exporter.way} ${this.exporter.key.value} ${this.exporter.alias.value} ${strings.join(this.exporter.made, " ")}"
         for sheet in this.everything() { for item in sheet.level { state += " ${item.version}" } state += " ${sheet.path} ${sheet.document.version} ${sheet.stored} ${sheet.document.caret.line} ${sheet.document.caret.column}" }
         var stops = ""
         for pair in this.session.stops.items() { for stop in pair.1 { stops += "${stop.line}\t${pair.0}\n" } }
@@ -1641,6 +1654,9 @@ class Shell extends App {
         data.setString("export", this.exporter.base)
         data.setInt("exportKind", this.exporter.chosen)
         data.setBool("exportFast", this.exporter.fast)
+        data.setInt("exportWay", this.exporter.way)
+        data.setString("exportKey", this.exporter.key.value)
+        data.setString("exportAlias", this.exporter.alias.value)
         for i in 0..this.exporter.made.length { data.setString("exported_${i}", this.exporter.made[i]) }
         _ = data.save()
         data.close()
@@ -1653,6 +1669,9 @@ class Shell extends App {
         this.exporter.base = data.getString("export", path.join(this.project, "out"))
         this.exporter.chosen = int(clamp(data.getInt("exportKind", 0), 0, this.exporter.kinds.length - 1))
         this.exporter.fast = data.getBool("exportFast", false)
+        this.exporter.way = int(clamp(data.getInt("exportWay", 0), 0, 2))
+        this.exporter.key.value = data.getString("exportKey", "")
+        this.exporter.alias.value = data.getString("exportAlias", "")
         for i in 0..this.exporter.made.length { this.exporter.made[i] = data.getString("exported_${i}", "") }
         this.pane.where = data.getString("where", "tab")
         this.pane.known = data.getBool("played", false)
@@ -1775,6 +1794,9 @@ class Shell extends App {
         this.exporter.copied.connect(fn(text: String) { if system.setClipboard(text) { this.say("Copied") } })
         this.exporter.ready = fn() -> Bool { this.storeAll(); for sheet in this.sheets { if sheet.dirty() { return false } } return true }
         this.exporter.browse = fn() { this.exporter.visible = false; this.exportTo(match disk.isFolder(this.exporter.base) { true => this.exporter.base, false => this.home() }) }
+        this.exporter.home = setting("HOME")
+        this.exporter.focusing = fn(control: ui.Control) { this.root.focus.focus(control) }
+        this.exporter.browseKey = fn() { this.exporter.visible = false; this.pickKey(match disk.isFolder(path.parent(this.exporter.keyFile())) { true => path.parent(this.exporter.keyFile()), false => this.home() }) }
         this.exporter.follow = fn(line: String) { this.page(1); this.follow(line) }
         this.exporter.ask = fn(title: String, text: String, run: fn()) {
             this.exporter.visible = false

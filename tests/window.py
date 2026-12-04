@@ -873,10 +873,10 @@ def names_missing_tools(w):
     assert not (w.project / "out").exists()
 
 
-def tools(w, line, status):
+def tools(w, line, status, name="web"):
     folder = w.data.parent / "tools"
-    folder.mkdir()
-    tool = folder / "rook-platform-web"
+    folder.mkdir(exist_ok=True)
+    tool = folder / f"rook-platform-{name}"
     tool.write_text(f"""#!/usr/bin/env python3
 import json, pathlib, sys
 if sys.argv[1] == "doctor":
@@ -890,12 +890,84 @@ output.mkdir()
     return folder
 
 
+ANDROID = """#!/usr/bin/env python3
+import json, os, pathlib, sys
+if sys.argv[1] == "doctor":
+    print("ok       Android SDK: here"); sys.exit()
+project = json.loads((pathlib.Path(sys.argv[2]) / "project.json").read_text())
+key = {name: os.environ.get("CASTREL_ANDROID_" + name) for name in ("KEYSTORE", "KEY_ALIAS", "KEYSTORE_PASSWORD", "KEY_PASSWORD")}
+if key["KEYSTORE_PASSWORD"] == "wrong":
+    print("android: signing failed", file=sys.stderr); print("java.io.IOException: keystore password was incorrect", file=sys.stderr); sys.exit(1)
+shown, process = [], os.getpid()
+while process > 1:
+    folder = pathlib.Path("/proc", str(process))
+    shown.append((folder / "cmdline").read_bytes().decode(errors="replace"))
+    process = int((folder / "stat").read_text().rpartition(")")[2].split()[1])
+pathlib.Path(project["output"]).write_text(json.dumps({"release": project["release"], "seen": any("s3cret pass" in text for text in shown), **key}))
+"""
+KEYTOOL = """#!/usr/bin/env python3
+import json, os, sys
+open(sys.argv[sys.argv.index("-keystore") + 1], "w").write(os.environ["CASTREL_ANDROID_KEYSTORE_PASSWORD"] + "|" + sys.argv[sys.argv.index("-alias") + 1])
+"""
+
+
+def android(w):
+    folder = tools(w, "ok", 0)
+    java = w.data.parent / "java/bin"
+    java.mkdir(parents=True)
+    for file, text in ((folder / "rook-platform-android", ANDROID), (java / "keytool", KEYTOOL)):
+        file.write_text(text)
+        file.chmod(0o755)
+    w.environment |= {"ROOK_PLATFORM_TOOLS": str(folder), "JAVA_HOME": str(java.parent), "HOME": str(w.data.parent)}
+    return w.project / "out"
+
+
+def exports_for_android(w):
+    out = android(w)
+    export(w, "right", "right", 240, "enter", 240)
+    made = json.loads((out / "demo-android-test.apk").read_text())
+    assert not made["release"] and made["KEYSTORE"] is None
+    # A file that no export made stays until the answer.
+    (out / "demo-android-test.apk").write_text("mine")
+    export(w, 240, "enter", 30, "escape", "enter", 5)
+    assert (out / "demo-android-test.apk").read_text() == "mine" and len(list(out.iterdir())) == 1
+
+
+FORM = ["tab"] * 8
+PASSWORD = ("tab", "tab", "tab", "text=s3cret%20pass")
+
+
+def signature(key, **other):
+    return {"release": True, "seen": False, "KEYSTORE": str(key), "KEY_ALIAS": "demo", "KEYSTORE_PASSWORD": "s3cret pass", "KEY_PASSWORD": None} | other
+
+
+def makes_keys(w):
+    out, key = android(w), w.data.parent / "keys/my key.p12"
+    export(w, "right", "right", 240, *["tab"] * 5, "enter", *["tab"] * 3, "text=~/keys/my%20key.p12", *PASSWORD, "tab", "text=other", "enter", 60)
+    assert not key.parent.exists() and not out.exists()
+    export(w, 240, *FORM, *PASSWORD, "tab", "text=s3cret%20pass", "enter", 300)
+    assert key.read_text() == "s3cret pass|demo" and [file.name for file in key.parent.iterdir()] == ["my key.p12"]
+    assert json.loads((out / "demo-android.apk").read_text()) == signature(key)
+    assert not [file for file in w.data.rglob("*") if file.is_file() and "s3cret" in file.read_text(errors="replace")]
+
+
+def signs_releases(w):
+    out, key = android(w), w.project / "own.jks"
+    key.write_text("a key")
+    export(w, "right", "right", 240, *["tab"] * 6, "enter", "tab", "tab", "text=own.jks", "tab", "tab", "text=demo", "tab", "text=s3cret%20pass", "tab", "text=own", "enter", 240)
+    assert json.loads((out / "demo-android.aab").read_text()) == signature(key, KEY_PASSWORD="own")
+    # A failure keeps the last one.
+    export(w, 240, *FORM, "tab", "tab", "tab", "text=wrong", "enter", 240)
+    assert json.loads((out / "demo-android.aab").read_text()) == signature(key, KEY_PASSWORD="own") and len(list(out.iterdir())) == 1
+    assert key.read_text() == "a key"
+
+
 def exports_for_the_web(w):
     w.environment["ROOK_PLATFORM_TOOLS"] = str(tools(w, "ok       Web runtime: here", 0))
     export(w, "right", 5, "enter", 120)
     made = w.project / "out/demo-web/index.html"
     assert made.read_text() == "True"
-    export(w, "tab", "tab", "tab", "tab", "enter", "tab", "tab", "enter", 120)
+    export(w, "tab", "tab", "tab", "tab", "tab", "enter", "tab", "tab", "enter", 120)
     assert made.read_text() == "False" and w.session()["exportKind"] == 1
 
 
@@ -918,7 +990,7 @@ def run(test):
             return f"{test.__name__}:{error.__traceback__.tb_next.tb_lineno}: {error!r}"[:600]
 
 
-tests = [changes_names, keeps_open_files_open, refuses_names, lists_uses, exports_for_linux, keeps_the_last_export, saves_before_exports, stops_exports, names_missing_tools, exports_for_the_web, runs_menus, closes_the_side, returns_to_the_start, sorts_tabs, returns_to_games, shows_games_in_a_tab, shows_games_beside_the_files, survives_broken_games, looks_like_the_game, keeps_pages, changes_one_attribute, moves_elements, adds_elements, changes_styles, starts_pages, joins_text_and_picture, keeps_unsaved_pages, opens_broken_pages, changes_files_beside_brackets, survives_empty_lists, changes_found_text, keeps_the_palette_open, edits_lines, erases_where_the_cursor_is, switches_files, goes_back, finds_again, saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
+tests = [changes_names, keeps_open_files_open, refuses_names, lists_uses, exports_for_linux, keeps_the_last_export, saves_before_exports, stops_exports, names_missing_tools, exports_for_the_web, exports_for_android, makes_keys, signs_releases, runs_menus, closes_the_side, returns_to_the_start, sorts_tabs, returns_to_games, shows_games_in_a_tab, shows_games_beside_the_files, survives_broken_games, looks_like_the_game, keeps_pages, changes_one_attribute, moves_elements, adds_elements, changes_styles, starts_pages, joins_text_and_picture, keeps_unsaved_pages, opens_broken_pages, changes_files_beside_brackets, survives_empty_lists, changes_found_text, keeps_the_palette_open, edits_lines, erases_where_the_cursor_is, switches_files, goes_back, finds_again, saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
          pauses_programs, debugs_new_code, stops_programs, completes, marks_shaders, marks_tables, marks_pages, copies_from_broken_pages, finds_templates, completes_shaders, formats, jumps, paints, fills_and_undoes, places_things, moves_and_edits_things, types_fast, makes_levels, switches_to_text, keeps_unsaved_levels]
 wanted = sys.argv[2:]
 with concurrent.futures.ThreadPoolExecutor(4) as pool:

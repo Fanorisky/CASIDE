@@ -59,10 +59,7 @@ class Look {
         put(this.mono[0], substring(value, 0, length), x, y, height, color)
     }
     fn cutNote(value: String, room: Float) -> String {
-        if this.noteWidth(value) <= room { return value }
-        var length = value.length
-        while length > 0 && this.noteWidth(substring(value, 0, length) + "…") > room { length -= 1 }
-        return substring(value, 0, length) + "…"
+        return shorter(value, room, fn(text: String) -> Float { return this.noteWidth(text) })
     }
     // Small text in as many lines as it needs.
     fn wrapped(value: String, room: Float) -> [String] {
@@ -77,11 +74,21 @@ class Look {
     }
     // The text with an ellipsis where it does not fit.
     fn cut(value: String, room: Float) -> String {
-        if this.width(value) <= room { return value }
-        var length = value.length
-        while length > 0 && this.width(substring(value, 0, length) + "…") > room { length -= 1 }
-        return substring(value, 0, length) + "…"
+        return shorter(value, room, fn(text: String) -> Float { return this.width(text) })
     }
+}
+// More letters than any row shows.
+const LONGEST = 1000
+// Measures only a few pieces, because rows can have very long texts.
+private fn shorter(value: String, room: Float, wide: fn(String) -> Float) -> String {
+    if value.length <= LONGEST && wide(value) <= room { return value }
+    var low = 0
+    var high = int(min(value.length, LONGEST))
+    while low < high {
+        let middle = int((low + high + 1) / 2)
+        if wide(substring(value, 0, middle) + "…") <= room { low = middle } else { high = middle - 1 }
+    }
+    return substring(value, 0, low) + "…"
 }
 // Centers capital letters in the height.
 private fn put(font: fonts.Font, value: String, x: Float, y: Float, height: Float, color: Int) {
@@ -223,6 +230,7 @@ fn icon(name: String, x: Float, y: Float, size: Float, color: Int) {
     else if name == "whole" { p.moveTo(2.8, 6).lineTo(2.8, 2.8).lineTo(6, 2.8).moveTo(10, 2.8).lineTo(13.2, 2.8).lineTo(13.2, 6).moveTo(13.2, 10).lineTo(13.2, 13.2).lineTo(10, 13.2).moveTo(6, 13.2).lineTo(2.8, 13.2).lineTo(2.8, 10).stroke(weight, ink) }
     else if name == "split" { p.rectangle(2, 3, 12, 10, 1.4).moveTo(8, 3).lineTo(8, 13).stroke(weight, ink) }
     else if name == "link" { p.moveTo(6.6, 9.4).lineTo(9.4, 6.6).moveTo(7.4, 4.8).lineTo(9, 3.2).curveTo(11, 1.6, 12.8, 3.2).curveTo(14.4, 5, 12.8, 7).lineTo(11.2, 8.6).moveTo(8.6, 11.2).lineTo(7, 12.8).curveTo(5, 14.4, 3.2, 12.8).curveTo(1.6, 11, 3.2, 9).lineTo(4.8, 7.4).stroke(weight, ink) }
+    else if name == "phone" { p.rectangle(4, 1.6, 8, 12.8, 1.8).moveTo(7, 12).lineTo(9, 12).stroke(weight, ink) }
     else if name == "globe" { p.ellipse(8, 8, 6, 6).ellipse(8, 8, 2.6, 6).moveTo(2, 8).lineTo(14, 8).stroke(1.2, ink) }
     else { assert(false, "unknown icon ${name}") }
     gfx.pop()
