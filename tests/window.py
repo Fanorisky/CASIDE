@@ -119,7 +119,49 @@ def stops_programs(w):
 def completes(w):
     w.main.write_text("import strings\nfn main() {\n    \n}\n")
     w.play("down", "down", "end", "text=strings.repe", 200, "enter", "ctrl s")
-    assert "    strings.repeat\n" in w.main.read_text(), w.main.read_text()
+    assert "    strings.repeat()\n" in w.main.read_text(), w.main.read_text()
+
+
+def suggest(w, text, *steps):
+    """Types at `|` and gives back the file."""
+    before = text[:text.index("|")]
+    w.main.write_text(text.replace("|", ""))
+    w.play("ctrl home", *["down"] * before.count("\n"), "end", 150, *steps, 5, "ctrl s")
+    return w.main.read_text()
+
+
+def completes_locals(w):
+    text = suggest(w, "fn main() {\n    let counter = 1\n    |\n}\n", "text=cou", 60, "enter")
+    assert "    counter\n}" in text, text
+
+
+def completes_broken_files(w):
+    text = suggest(w, "class A {\n    var speed: Int = 1\n    fn go() {\n        |\n    }\n}\nfn bad( { let = }\n", "text=this.sp", 60, "enter")
+    assert "        this.speed\n" in text, text
+
+
+def completes_imports(w):
+    text = suggest(w, "import strings\nfn main() {\n    |\n}\n", "text=json.par", 80, "enter", "text=1")
+    assert text == "import strings\nimport json\nfn main() {\n    json.parse(1)\n}\n", text
+    text = suggest(w, "import strings\nfn main() {\n    |\n}\n", "text=json.par", 80, "enter", 5, "ctrl z")
+    assert text == "import strings\nfn main() {\n    json.par\n}\n", text
+
+
+def completes_overrides(w):
+    text = suggest(w, "class A { fn area(by: Int) -> Int { return by } }\nclass B extends A {\n    |\n}\nfn main() {}\n", "text=override%20fn%20", 60, "enter", "text=%20%2B%201")
+    assert "    override fn area(by: Int) -> Int {\n        return super.area(by) + 1\n    }\n}" in text, text
+
+
+def completes_loosely(w):
+    text = suggest(w, "fn drawSomeText(size: Int) {}\nfn main() {\n    |\n}\n", "text=dst", 60, "enter", "text=4")
+    assert "    drawSomeText(4)\n" in text, text
+
+
+def completes_with_the_mouse(w):
+    names = "".join(f"    let value{i:02} = {i}\n" for i in range(20))
+    text = suggest(w, "fn main() {\n" + names + "    |\n}\n", "text=value", 60, "mouse=345,660", "mouse=345,660 wheeldown", "mouse=345,660", "mouse=345,660 mouse1", "mouse=345,660")
+    line = text.split("\n")[21].strip()
+    assert line.startswith("value") and int(line[5:]) >= 3, text
 
 
 def formats(w):
@@ -1029,7 +1071,7 @@ def run(test):
 
 
 tests = [changes_names, keeps_open_files_open, refuses_names, lists_uses, exports_for_linux, keeps_the_last_export, saves_before_exports, stops_exports, names_missing_tools, exports_for_the_web, exports_for_android, makes_keys, signs_releases, fits_low_windows, runs_menus, closes_the_side, changes_sizes_without_selecting, changes_the_game_without_selecting, keeps_room_for_files, returns_to_the_start, sorts_tabs, returns_to_games, shows_games_in_a_tab, shows_games_beside_the_files, survives_broken_games, looks_like_the_game, keeps_pages, changes_one_attribute, moves_elements, adds_elements, changes_styles, starts_pages, joins_text_and_picture, keeps_unsaved_pages, opens_broken_pages, changes_files_beside_brackets, survives_empty_lists, changes_found_text, keeps_the_palette_open, edits_lines, erases_where_the_cursor_is, switches_files, goes_back, finds_again, saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
-         pauses_programs, debugs_new_code, stops_programs, completes, marks_shaders, marks_tables, marks_pages, copies_from_broken_pages, finds_templates, completes_shaders, formats, jumps, paints, fills_and_undoes, places_things, moves_and_edits_things, types_fast, makes_levels, switches_to_text, keeps_unsaved_levels]
+         pauses_programs, debugs_new_code, stops_programs, completes, completes_locals, completes_broken_files, completes_imports, completes_overrides, completes_loosely, completes_with_the_mouse, marks_shaders, marks_tables, marks_pages, copies_from_broken_pages, finds_templates, completes_shaders, formats, jumps, paints, fills_and_undoes, places_things, moves_and_edits_things, types_fast, makes_levels, switches_to_text, keeps_unsaved_levels]
 wanted = sys.argv[2:]
 with concurrent.futures.ThreadPoolExecutor(4) as pool:
     failures = [text for text in pool.map(run, [t for t in tests if not wanted or t.__name__ in wanted]) if text]

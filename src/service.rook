@@ -19,7 +19,38 @@ class Item {
     var label: String
     var text: String
     var detail: String
+    var kind: String = ""
+    // What the typed letters have to fit to.
+    var name: String = ""
+    // Where the cursor goes in the text, or -1.
+    var caret: Int = -1
+    // The likely ones come first.
+    var order: String = ""
+    // A line that the text needs, and where.
+    var line: String = ""
+    var at: Int = 0
+    // What the list has no room for.
+    fn note() -> String {
+        return match this.kind { "function" => this.detail, "method" => this.detail, "class" => this.detail, "struct" => this.detail, _ => "" }
+    }
+    // The result of a function or the type of a variable.
+    fn brief() -> String {
+        let split = match this.kind {
+            "function" => ") -> ", "method" => ") -> ",
+            "field" => ": ", "local" => ": ", "constant" => ": ", "keyword" => ": ",
+            "class" => " extends ", "struct" => " extends ", "interface" => " extends ", "enum" => " extends ",
+            _ => ""
+        }
+        if split == "" { return this.detail }
+        let parts = strings.split(this.detail, split)
+        if parts.length < 2 { return "" }
+        if split == ": " { return strings.trim(substring(this.detail, parts[0].length + 2, this.detail.length - parts[0].length - 2)) }
+        let result = parts[parts.length - 1]
+        if split == " extends " { return "extends " + result }
+        return match result { "Void" => "", _ => result }
+    }
 }
+private const KINDS = "|text|method|function|function|field|local|class|interface|module||||enum|keyword||||||variant|constant|struct"
 class Spot { var file: String; var line: Int; var column: Int }
 // A part of a line.
 class Span { var file: String; var line: Int; var from: Int; var to: Int }
@@ -125,7 +156,7 @@ class Service {
             Ok(program) => { this.program = [program]; this.state = "starting" }
             Err(message) => { this.state = "missing"; this.problem = message; return }
         }
-        this.ask("initialize", object([("rootUri", words(uriOf(root))), ("capabilities", object([]))]), fn(reply: json.Value) {
+        this.ask("initialize", object([("rootUri", words(uriOf(root))), ("capabilities", object([("textDocument", object([("completion", object([("completionItem", object([("snippetSupport", json.Value.Boolean(true))]))]))]))]))]), fn(reply: json.Value) {
             this.state = "ready"
             this.version = textAt(at(reply, "serverInfo"), "version")
             this.tell("initialized", object([]))
@@ -194,14 +225,24 @@ class Service {
         if this.state != "ready" { return }
         this.ask("textDocument/completion", this.place(file, line, column), fn(reply: json.Value) {
             let items: [Item] = []
-            // Behind the name of an import or enum only its own names have a text to insert.
-            var owned = false
-            for entry in listOf(reply) { if textAt(entry, "insertText") != "" { owned = true; break } }
+            let kinds = strings.split(KINDS, "|")
             for entry in listOf(reply) {
-                if owned && textAt(entry, "insertText") == "" { continue }
                 let label = textAt(entry, "label")
                 let insert = textAt(entry, "insertText")
-                items.push(Item(label, match insert { "" => label, _ => insert }, textAt(entry, "detail")))
+                let kind = intAt(entry, "kind")
+                let item = Item(label, match insert { "" => label, _ => insert }, textAt(entry, "detail"),
+                    match kind > 0 && kind < kinds.length { true => kinds[kind], false => "" }, match textAt(entry, "filterText") { "" => label, _ => textAt(entry, "filterText") })
+                item.order = textAt(entry, "sortText")
+                if intAt(entry, "insertTextFormat") == 2 {
+                    item.caret = strings.indexOf(item.text, "$0") ?? -1
+                    item.text = strings.replace(item.text, "$0", "")
+                    if item.caret == item.text.length { item.caret = -1 }
+                }
+                for edit in listOf(at(entry, "additionalTextEdits")) {
+                    item.line = textAt(edit, "newText")
+                    item.at = intAt(at(at(edit, "range"), "start"), "line")
+                }
+                items.push(item)
             }
             then(items)
         })

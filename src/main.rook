@@ -36,6 +36,19 @@ import strings
 import time
 import welcome
 
+// A name that fits to the typed letters.
+class Choice {
+    var item: service.Item
+    var rank: Int
+    // When it was chosen the last time, or 0.
+    var used: Int
+    fn isBefore(other: Choice) -> Bool {
+        if this.rank != other.rank { return this.rank < other.rank }
+        if this.used != other.used { return this.used > other.used }
+        return strings.compare(this.item.order, other.item.order) < 0
+    }
+}
+
 class Shell extends App {
     private var root: ui.Root = ui.Root()
     private var look: look.Look = look.Look()
@@ -69,6 +82,11 @@ class Shell extends App {
 
     // What the last completion knew, and for which word.
     private var known: [service.Item] = []
+    // What the list shows, and the names that were chosen before.
+    private var offers: [code.Suggestion] = []
+    private var offered: [service.Item] = []
+    private var chosen: collections.Map<String, Int> = collections.Map<String, Int>()
+    private var choices: Int = 0
     // The files of a game that were checked here, with the versions they had.
     private var saved: Int = 0
     private var waited: Float = 0
@@ -841,45 +859,71 @@ class Shell extends App {
             let line = document.line(caret.line)
             let sign = match start.column { 0 => "", _ => substring(line, start.column - 1, 1) }
             let dot = sign == "." || own && !checks.isShader(sheet.path) && sign != "" && strings.contains("<\"\$:@", sign)
-            if start == caret && !dot { this.known = []; return }
+            // These words tell what can follow.
+            let before = strings.trim(substring(line, 0, start.column))
+            let told = sign == " " && !own && (before == "import" || strings.endsWith(before, "override fn") || strings.endsWith(before, ":") || strings.endsWith(before, "->") || strings.endsWith(before, " extends") || strings.endsWith(before, " implements"))
+            if start == caret && !dot && !told { this.known = []; return }
             if start == this.knownPlace && this.known.length > 0 { this.offer(); return }
             if this.knownPlace == start && this.asks > 0 { return }
             this.complete()
         }
     }
-    private fn complete() {
+    private fn complete(asked: Bool = false) {
         for sheet in this.here() {
+            if strings.endsWith(sheet.path, ".rook") && this.service.state != "ready" {
+                if asked { this.say(match this.service.state { "missing" => "Rook was not found", _ => "Rook is still starting" }) }
+                return
+            }
             let document = sheet.document
             let start = document.wordStart()
             this.knownPlace = start
             this.known = []
-            if !strings.endsWith(sheet.path, ".rook") { this.asks += 1; this.known = this.namesAt(sheet, start.line, start.column); this.offer(); return }
+            if !strings.endsWith(sheet.path, ".rook") { this.asks += 1; this.known = this.namesAt(sheet, start.line, start.column); this.offer(asked); return }
             this.tell()
             this.asks += 1
             let number = this.asks
             this.service.complete(sheet.path, start.line, start.column, fn(items: [service.Item]) {
                 if number != this.asks || this.area.document != document || !(document.wordStart() == start) { return }
                 this.known = items
-                this.offer()
+                this.offer(asked)
             })
         }
     }
     // Shows the names that fit to the word before the cursor.
-    private fn offer() {
+    private fn offer(asked: Bool = false) {
         let document = this.area.document
         let start = document.wordStart()
-        let word = strings.lower(document.textBetween(start, document.caret))
-        let first: [code.Suggestion] = []
-        let second: [code.Suggestion] = []
+        let word = document.textBetween(start, document.caret)
+        let found: [Choice] = []
         for item in this.known {
-            let name = strings.lower(item.text)
-            if name == word && item.text == document.textBetween(start, document.caret) { this.area.suggest([]); return }
-            let suggestion = code.Suggestion(item.text, shorten(item.detail))
-            if strings.startsWith(name, word) { if first.length < 60 { first.push(suggestion) } }
-            else if word.length > 1 && second.length < 20 && strings.contains(name, word) { second.push(suggestion) }
+            for fit in code.fit(match item.name { "" => item.text, _ => item.name }, word) {
+                if item.text == word { this.area.suggest([]); return }
+                found.push(Choice(item, int(max(0, fit.rank - 1)), this.chosen.get(item.label) ?? 0))
+            }
         }
-        for item in second { first.push(item) }
-        this.area.suggest(first)
+        collections.sort(found, fn(a: Choice, b: Choice) -> Bool { return a.isBefore(b) })
+        let list: [code.Suggestion] = []
+        this.offered = []
+        for choice in found {
+            if list.length == 200 { break }
+            let item = choice.item
+            let shown = match strings.endsWith(item.label, "." + item.name) && !strings.startsWith(item.label, "this.") { true => item.name, false => item.label }
+            list.push(code.Suggestion(item.text, item.brief(), shown, item.kind, item.caret, item.note()))
+            this.offered.push(item)
+        }
+        this.area.suggest(list)
+        this.offers = list
+        if asked && list.length == 0 { this.say("There is nothing to suggest here") }
+    }
+    private fn took(suggestion: code.Suggestion) {
+        for i in 0..this.offers.length {
+            if this.offers[i] != suggestion { continue }
+            let item = this.offered[i]
+            this.choices += 1
+            this.chosen.set(item.label, this.choices)
+            let place = code.Place(item.at, 0)
+            if item.line != "" { _ = this.area.document.replace(place, place, item.line, code.ACCEPTED) }
+        }
     }
     private fn jump(place: code.Place) {
         for sheet in this.here() {
@@ -1473,7 +1517,7 @@ class Shell extends App {
                 entry("Indent lines", "Ctrl ]", text, fn() { this.edit(fn() { this.area.indentLines(1) }) }),
                 entry("Outdent lines", "Ctrl [", text, fn() { this.edit(fn() { this.area.indentLines(-1) }) }),
                 entry("Rename the name…", "F2", text, fn() { this.renameName() }, true),
-                entry("Suggest names", "Ctrl Space", text, fn() { this.complete() }),
+                entry("Suggest names", "Ctrl Space", text, fn() { this.complete(true) }),
                 entry("Show the parameters", "Ctrl Shift Space", text, fn() { this.askCall() }),
                 entry("Format the file", "Ctrl Shift I", text, fn() { this.format() })]),
             menus.Group("Selection", [
@@ -1920,6 +1964,7 @@ class Shell extends App {
         this.shut.clicked.connect(fn(on: Bool) { this.togglePanel() })
         this.wanted.changed.connect(fn(text: String) { this.look3() })
         this.area.changed.connect(fn(document: code.Document) { this.typed() })
+        this.area.accepted.connect(fn(item: code.Suggestion) { this.took(item) })
         this.area.jumped.connect(fn(place: code.Place) { this.jump(place) })
         this.area.asked.connect(fn(place: code.Place) {
             for sheet in this.here() {
@@ -2168,7 +2213,7 @@ class Shell extends App {
         if pressed("-") || pressed("keypad -") { this.resizeAll(-0.125) }
         if pressed("0") || pressed("keypad 0") { this.resizeAll(1 - this.zoom) }
         if pressed("s") { this.saving = match shift { true => 2, false => 1 } }
-        if pressed("space") && this.area.focused { if shift { this.askCall() } else { this.complete() } }
+        if pressed("space") && this.area.focused { if shift { this.askCall() } else { this.complete(true) } }
         if pressed("tab") || pressed("pagedown") || pressed("pageup") { this.turn(match pressed("pageup") || pressed("tab") && shift { true => -1, false => 1 }) }
         if pressed("f4") { if this.pane.covers() { this.closeGame() } else { this.close(this.current) } }
         if shift {
