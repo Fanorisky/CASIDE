@@ -1128,7 +1128,8 @@ class Shell extends App {
             this.calling += 1
             let number = this.calling
             this.service.call(sheet.path, caret.line, caret.column, fn(calls: [service.Call]) {
-                if number != this.calling || this.area.document != document { return }
+                // While someone types, each answer is late. It still tells when the call ended.
+                if number != this.calling && !this.area.calls() || this.area.document != document { return }
                 if calls.length == 0 { this.area.endCall() }
                 for call in calls { this.area.call(call.text, call.parts, call.now) }
             })
