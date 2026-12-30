@@ -1,5 +1,6 @@
 // The running game inside the window, with its own row of tools.
 namespace play
+import core
 import game
 import game.embed as embed
 import game.events as events
@@ -142,6 +143,10 @@ class Pane {
     }
     fn close() { this.drop(); this.open = false; this.front = false; this.filling = false; this.phase = "" }
     private fn drop() { for host in this.hosts { host.close() } this.hosts.clear() }
+    // Looks at the times of the game while someone wants them.
+    fn watch(on: Bool) { for host in this.hosts { host.watch(on) } }
+    fn record() { for host in this.hosts { host.record() } }
+    fn timings() -> core.Option<embed.Timings> { for host in this.hosts { if this.live() { return host.timings() } } return core.Option<embed.Timings>.None }
     fn pause() { for host in this.hosts { host.pause(!host.paused) } }
     fn use(format: Int) {
         this.format = format

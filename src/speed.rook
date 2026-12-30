@@ -1,0 +1,297 @@
+// Where the time of the running game goes, or of a report that someone sent.
+namespace speed
+import core
+import game
+import game.embed as embed
+import game.events as events
+import game.graphics as gfx
+import json
+import look
+import parts
+import path
+import service
+import strings
+
+class Run {
+    // The file of a report. A running game has none.
+    var file: String = ""
+    var fps: Float = 0
+    var millis: Float = 0
+    var slowest: Float = 0
+    var game: Float = 0
+    var engine: Float = 0
+    var gpu: Float = -1
+    var wait: Float = 0
+    var wanted: Float = 0
+    var limit: String = ""
+    var memory: Float = 0
+    var frames: [embed.Frame] = []
+    var rows: [(String, String)] = []
+    // What stands out: warnings and slow frames.
+    var notes: [String] = []
+}
+
+fn number(value: Float) -> String {
+    if value < 0 { return "–" }
+    let tenths = int(floor(value * 10 + 0.5))
+    return "${int(floor(tenths / 10))}.${tenths % 10}"
+}
+fn amount(value: Float) -> String {
+    if value >= 1000000 { return number(value / 1000000) + " M" }
+    if value >= 10000 { return "${int(floor(value / 1000 + 0.5))} K" }
+    return "${int(floor(value + 0.5))}"
+}
+private fn stage(name: String) -> String {
+    return match name { "shadows" => "Shadows", "world" => "3D", "flat" => "2D", "effects" => "Effects", "screen" => "To the screen", _ => "Other" }
+}
+private fn sentence(limit: String) -> String {
+    return match limit {
+        "GPU" => "The GPU limits the frame rate"
+        "PROBABLY GPU" => "Probably the GPU limits the frame rate"
+        "CPU, GAME CODE" => "The code of the game limits the frame rate"
+        "CPU, ENGINE" => "The engine limits the frame rate"
+        "NONE, ON TIME" => "Frames are on time"
+        _ => "The cause is not certain"
+    }
+}
+
+fn live(from: embed.Timings) -> Run {
+    let run = Run()
+    let t = from.times
+    run.fps = t.fps; run.millis = t.millis; run.slowest = t.slowest
+    run.game = t.game; run.engine = t.engine; run.gpu = t.gpu; run.wait = t.wait
+    run.wanted = from.wanted
+    run.memory = from.memory
+    run.limit = match from.frames.length < 30 { true => "Measuring…", false => sentence(match t.limit { "gpu" => match from.likely { true => "PROBABLY GPU", false => "GPU" }, "game" => "CPU, GAME CODE", "engine" => "CPU, ENGINE", "display" => "NONE, ON TIME", _ => "" }) }
+    for one in from.stages { if one.value >= 0.05 { run.rows.push(("GPU: " + stage(one.name), number(one.value) + " ms")) } }
+    for one in from.own { run.rows.push((one.name, match one.time { true => number(one.value) + " ms", false => amount(one.value) })) }
+    run.frames = from.frames
+    if from.frames.length > 0 {
+        let last = from.frames[from.frames.length - 1]
+        run.rows.push(("Draw calls", amount(last.draws)))
+        run.rows.push(("Triangles", amount(last.triangles)))
+    }
+    return run
+}
+
+private fn floatOf(value: json.Value) -> Float {
+    return match value { Null => -1.0, _ => match json.asFloat(value) { Ok(number) => number, Err(_) => 0.0 } }
+}
+private fn floatAt(value: json.Value, key: String) -> Float { return floatOf(service.at(value, key)) }
+private fn textOf(value: json.Value) -> String { return match value { Text(text) => text, _ => "" } }
+
+fn isReport(file: String) -> Bool { let name = path.name(file); return strings.startsWith(name, "castrel-report") && strings.endsWith(name, ".json") }
+fn read(file: String, text: String) -> core.Result<Run, String> {
+    let root = match json.parse(text) { Ok(value) => value, Err(_) => json.Value.Null }
+    if service.textAt(root, "castrel") == "" { return core.Result<Run, String>.Err("${path.name(file)} is not a report of a game") }
+    let run = Run()
+    run.file = file
+    let s = service.at(root, "summary")
+    run.fps = floatAt(s, "fps"); run.millis = floatAt(s, "millis"); run.slowest = floatAt(s, "slowest1Percent")
+    run.game = floatAt(s, "game"); run.engine = floatAt(s, "engine"); run.gpu = floatAt(s, "gpu"); run.wait = floatAt(s, "wait")
+    run.wanted = floatAt(s, "wanted")
+    run.limit = sentence(service.textAt(s, "limitedBy"))
+    run.memory = floatAt(service.at(root, "memory"), "process")
+    let columns: [String] = []
+    for column in service.listOf(service.at(root, "columns")) { columns.push(textOf(column)) }
+    let place = fn(name: String) -> Int { for i in 0..columns.length { if columns[i] == name { return i } } return -1 }
+    let where: [Int] = []
+    for name in ["millis", "game", "engine", "wait", "gpu", "draws", "triangles", "uploadBytes", "shadersCompiled"] { where.push(place(name)) }
+    let measures = service.listOf(service.at(root, "measures"))
+    let sums: [Float] = []
+    for i in 0..columns.length + measures.length { sums.push(0) }
+    var timed = 0
+    for line in service.listOf(service.at(root, "frames")) {
+        let cells = service.listOf(line)
+        let values: [Float] = []
+        for i in where { values.push(match i >= 0 && i < cells.length { true => floatOf(cells[i]), false => 0.0 }) }
+        run.frames.push(embed.Frame(values[0], values[1], values[2], values[3], values[4], int(values[5]), int(values[6]), int(values[7]), int(values[8])))
+        if values[4] >= 0 { timed += 1 }
+        for i in 0..int(min(cells.length, sums.length)) { sums[i] += max(0, floatOf(cells[i])) }
+    }
+    let count = max(1, run.frames.length)
+    let device = service.at(root, "device")
+    for key in ["model", "system", "chip", "processor", "GPU", "display"] { if service.textAt(device, key) != "" { run.rows.push((strings.upper(substring(key, 0, 1)) + substring(key, 1, key.length - 1), service.textAt(device, key))) } }
+    for i in 0..columns.length {
+        if strings.startsWith(columns[i], "gpu.") && sums[i] / max(1, timed) >= 0.05 { run.rows.push(("GPU: " + stage(substring(columns[i], 4, columns[i].length - 4)), number(sums[i] / max(1, timed)) + " ms")) }
+    }
+    for i in 0..measures.length {
+        let value = sums[columns.length + i] / count
+        run.rows.push((service.textAt(measures[i], "name"), match service.textAt(measures[i], "unit") { "ms" => number(value) + " ms", _ => amount(value) }))
+    }
+    for i in [5, 6] { if where[i] >= 0 { run.rows.push((match i { 5 => "Draw calls", _ => "Triangles" }, amount(sums[where[i]] / count))) } }
+    for item in service.listOf(service.at(root, "warnings")) { run.notes.push(textOf(item)) }
+    for item in service.listOf(service.at(root, "slowFrames")) {
+        let causes: [String] = []
+        for cause in service.listOf(service.at(item, "causes")) { causes.push(textOf(cause)) }
+        run.notes.push("Frame ${service.intAt(item, "frame")} took ${number(floatAt(item, "millis"))} ms: " + match causes.length { 0 => "no visible cause", _ => strings.join(causes, ", ") })
+    }
+    return core.Result<Run, String>.Ok(run)
+}
+
+// Rows of a name and a value, and the notes of a report below.
+class Table extends parts.Rows {
+    var rows: [(String, String)] = []
+    constructor(style: look.Look) { super(style) }
+    protected override fn count() -> Int { return this.rows.length }
+    protected override fn tall() -> Float { return 21 }
+    protected override fn paint(index: Int, box: Box) {
+        let c = this.look.colors
+        let row = this.rows[index]
+        if row.1 == "" { this.look.note(this.look.cutNote(row.0, box.w - 24), box.x + 12, box.y, box.h, c.warning); return }
+        let value = this.look.cutNote(row.1, box.w - 130)
+        this.look.note(this.look.cutNote(row.0, box.w - 24 - this.look.noteWidth(value) - 10), box.x + 12, box.y, box.h, c.muted)
+        this.look.note(value, box.x + box.w - 14 - this.look.noteWidth(value), box.y, box.h, c.text)
+    }
+}
+
+class Speed extends parts.Part {
+    var runs: [Run] = []
+    var playing: Bool = false
+    var recording: Bool = false
+    // Why there is nothing to show.
+    var empty: String = ""
+    var record: parts.Tool
+    var back: parts.Tool
+    var table: Table
+    constructor(style: look.Look) {
+        super(style)
+        this.record = parts.Tool(style, "dot", "Record 10 s")
+        this.back = parts.Tool(style, "close", "Close the report")
+        this.table = Table(style)
+        this.back.clicked.connect(fn(on: Bool) { this.runs.clear() })
+    }
+    fn reported() -> Bool { for run in this.runs { return run.file != "" } return false }
+    fn show(run: Run) {
+        this.runs = [run]
+        this.table.rows.clear()
+        for row in run.rows { this.table.rows.push(row) }
+        let room = match this.table.width > 100 { true => this.table.width - 30, false => 340.0 }
+        for note in run.notes { for line in this.look.wrapped(note, room) { this.table.rows.push((line, "")) } }
+    }
+    fn lay(shown: Bool, box: Box) {
+        this.visible = shown
+        let some = shown && this.runs.length > 0
+        let across = match box.w >= 760 { true => floor(min(380, box.w * 0.32)), false => 0.0 }
+        this.place(box.x, box.y, box.w - across, box.h)
+        this.table.visible = some && across > 0
+        this.table.place(box.x + box.w - across, box.y, across, box.h)
+        this.record.visible = some && !this.reported() && this.playing
+        this.record.enabled = !this.recording
+        this.record.label = match this.recording { true => "Recording…", false => "Record 10 s" }
+        this.record.tint = this.look.colors.error
+        this.back.visible = some && this.reported()
+        for tool in [this.record, this.back] { tool.place(box.x + 6, box.y + 104, tool.wide(26), 26) }
+    }
+    // The bars: the code of the game, the engine above it, and a line for the graphics card.
+    private fn inks() -> [Int] { return match this.look.colors.page > 0x808080 { true => [0x2a78d6, 0xeb6834, 0x1baf7a], false => [0x3987e5, 0xd95926, 0x199e70] } }
+    override fn draw() {
+        let c = this.look.colors
+        if this.runs.length == 0 {
+            for line in this.look.wrapped(this.empty, this.width - 28) { this.look.write(line, this.x + 14, this.y + 6, this.look.row(), c.muted) }
+            return
+        }
+        let run = this.runs[0]
+        gfx.push()
+        gfx.clip(this.x, this.y, this.width, this.height)
+        this.look.write("${number(run.fps)} fps", this.x + 14, this.y + 6, 24, c.text)
+        let side = 236.0
+        var y = this.y + 30
+        for line in this.look.wrapped(run.limit, side - 14) { this.look.note(line, this.x + 14, y, 18, match run.limit == "Frames are on time" { true => c.good, false => c.warning }); y += 18 }
+        for line in ["Frame ${number(run.millis)} ms, slowest 1 % ${number(run.slowest)} ms", "Waiting ${number(run.wait)} ms, memory ${int(run.memory / 1000000)} MB"] { this.look.note(this.look.cutNote(line, side - 14), this.x + 14, y, 18, c.muted); y += 18 }
+        if run.file != "" { this.look.note(this.look.cutNote(path.name(run.file), side - 14), this.x + 14, this.y + 134, 18, c.faint) }
+        this.chart(run, Box(this.x + side + 16, this.y + 8, this.width - side - 34, this.height - 16))
+        gfx.pop()
+    }
+    private fn chart(run: Run, box: Box) {
+        if box.w < 120 || box.h < 60 || run.frames.length == 0 { return }
+        let c = this.look.colors
+        let inks = this.inks()
+        var left = box.x + 34
+        let names = [("Game code", run.game), ("Engine", run.engine), ("GPU", run.gpu)]
+        for i in 0..3 {
+            let text = "${names[i].0} " + match names[i].1 < 0 { true => "not available", false => number(names[i].1) + " ms" }
+            if left + 16 + this.look.noteWidth(text) > box.x + box.w { break }
+            gfx.roundedRect(left, box.y + match i { 2 => 8, _ => 4 }, 10, match i { 2 => 2, _ => 10 }, match i { 2 => 1, _ => 2 }, gfx.Color(inks[i]))
+            this.look.note(text, left + 16, box.y, 18, c.muted)
+            left += 16 + this.look.noteWidth(text) + 18
+        }
+        let plot = Box(box.x + 34, box.y + 26, box.w - 34, box.h - 30)
+        // Many frames share a bar, which shows the slowest of them.
+        let room = int(floor(plot.w / 5))
+        let each = int(max(1, ceil(run.frames.length / room)))
+        let bars: [embed.Frame] = []
+        let places: [Int] = []
+        var i = 0
+        while i < run.frames.length {
+            var worst = i
+            for j in i..int(min(run.frames.length, i + each)) { if run.frames[j].millis > run.frames[worst].millis { worst = j } }
+            bars.push(run.frames[worst])
+            places.push(worst)
+            i += each
+        }
+        var top = max(run.wanted * 1.25, 4)
+        for one in bars { top = max(top, max(one.game + one.engine, one.gpu) * 1.05) }
+        // One frame that is far slower than all others does not press them flat.
+        top = min(top, max(run.wanted * 4, max(run.game + run.engine, run.gpu) * 4))
+        let floorY = plot.y + plot.h
+        let step = min(12, plot.w / bars.length)
+        let wide = max(1, step - match step >= 5 { true => 2, false => 1 })
+        look.fill(plot.x, floorY, plot.w, 1, c.line)
+        this.look.note("0", box.x + 20, floorY - 9, 18, c.faint)
+        if run.wanted > 0 {
+            let line = floor(floorY - run.wanted / top * plot.h)
+            look.fill(plot.x, line, plot.w, 1, c.strong)
+            if floorY - line > 18 { this.look.note(number(run.wanted), box.x, line - 9, 18, c.faint) }
+        }
+        var chosen = -1
+        for k in 0..bars.length {
+            let x = plot.x + k * step
+            if this.over(Box(x, plot.y, step, plot.h)) { chosen = k; look.fill(x - 1, plot.y, step, plot.h, c.hover) }
+            let low = min(plot.h, bars[k].game / top * plot.h)
+            let high = min(plot.h - low, bars[k].engine / top * plot.h)
+            look.fill(x, floorY - low, wide, low, inks[0])
+            if high > 1 { look.fill(x, floorY - low - high, wide, high - 1, inks[1]) }
+        }
+        let trace = gfx.Path()
+        var started = false
+        for k in 0..bars.length {
+            if bars[k].gpu < 0 { started = false; continue }
+            let x = plot.x + k * step + wide / 2
+            let y = floorY - min(1, bars[k].gpu / top) * plot.h
+            if started { _ = trace.lineTo(x, y) } else { _ = trace.moveTo(x, y) }
+            started = true
+        }
+        trace.stroke(2, gfx.Color(inks[2]))
+        if chosen >= 0 { this.tell(bars[chosen], places[chosen], plot, plot.x + chosen * step) }
+    }
+    private fn tell(one: embed.Frame, place: Int, plot: Box, at: Float) {
+        let c = this.look.colors
+        let lines = ["Frame ${place}: ${number(one.millis)} ms", "Game code ${number(one.game)}, engine ${number(one.engine)}, GPU ${number(one.gpu)}, waiting ${number(one.wait)}", "${amount(one.draws)} draw calls, ${amount(one.triangles)} triangles"]
+        if one.uploaded > 0 { lines.push("${amount(one.uploaded)} bytes of images sent") }
+        if one.compiled > 0 { lines.push("${one.compiled} shaders compiled") }
+        var wide = 0.0
+        for line in lines { wide = max(wide, this.look.noteWidth(line)) }
+        wide += 20
+        let x = floor(clamp(at + 14, plot.x, max(plot.x, plot.x + plot.w - wide)))
+        gfx.roundedRect(x, plot.y, wide, lines.length * 18 + 10, 5, gfx.Color(c.raised, 0.96))
+        gfx.outline(x, plot.y, wide, lines.length * 18 + 10, 1, gfx.Color(c.strong), 5)
+        for i in 0..lines.length { this.look.note(lines[i], x + 10, plot.y + 5 + i * 18, 18, match i { 0 => c.text, _ => c.muted }) }
+    }
+}
+
+test "reads reports" {
+    let text = "{\"castrel\": \"2\", \"device\": {\"GPU\": \"Some card\"}, \"warnings\": [\"slow card\"], \"memory\": {\"process\": 5000000}, \"summary\": {\"fps\": 30, \"millis\": 33.3, \"gpu\": null, \"limitedBy\": \"GPU\"}, \"measures\": [{\"name\": \"ai\", \"unit\": \"ms\"}], \"columns\": [\"millis\", \"game\", \"engine\", \"wait\", \"gpu\", \"draws\"], \"frames\": [[33.3, 2, 3, 1, null, 7, 1.5], [33.3, 2, 3, 1, 20.5, 9, 2.5]], \"slowFrames\": [{\"frame\": 1, \"millis\": 80, \"causes\": [\"a\", \"b\"]}]}"
+    match read("/x/castrel-report-1.json", text) {
+        Ok(run) => {
+            assert(run.frames.length == 2 && run.frames[0].gpu < 0 && run.frames[1].gpu == 20.5 && run.frames[1].draws == 9, "frames")
+            assert(run.gpu < 0 && run.limit == "The GPU limits the frame rate", run.limit)
+            assert(run.rows[0].1 == "Some card" && run.rows[1].0 == "ai" && run.rows[1].1 == "2.0 ms", run.rows[1].1)
+            assert(run.notes.length == 2 && run.notes[1] == "Frame 1 took 80.0 ms: a, b", run.notes[1])
+        }
+        Err(problem) => assert(false, problem)
+    }
+    match read("a.json", "{}") { Ok(_) => assert(false, "no report"), Err(_) => {} }
+    match read("a.json", "[") { Ok(_) => assert(false, "broken"), Err(_) => {} }
+    assert(isReport("/a/castrel-report-2.json") && !isReport("/a/items.json"), "names")
+}

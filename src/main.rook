@@ -30,6 +30,7 @@ import play
 import process
 import rename
 import service
+import speed
 import stage
 import studio
 import strings
@@ -118,6 +119,8 @@ class Shell extends App {
     private var pages: parts.PageTabs
     private var notes: parts.NoteList
     private var output: parts.Output
+    private var speed: speed.Speed
+    private var measured: Float = 0
     private var results: parts.NoteList
     private var saving: Int = 0
     private var missing: Bool = false
@@ -187,9 +190,10 @@ class Shell extends App {
         this.modeTool = parts.Tool(style, "down")
         this.modeTool.hint = "Where the game appears"
         this.finder = parts.Finder(style, "Search files and commands")
-        this.pages = parts.PageTabs(style, ["Problems", "Output", "Search", "Debug"])
+        this.pages = parts.PageTabs(style, ["Problems", "Output", "Search", "Debug", "Performance"])
         this.notes = parts.NoteList(style, "")
         this.output = parts.Output(style)
+        this.speed = speed.Speed(style)
         this.results = parts.NoteList(style, "")
         this.sideEdge = parts.Edge(style, true)
         this.panelEdge = parts.Edge(style, false)
@@ -539,7 +543,27 @@ class Shell extends App {
         this.palette.open("Choose a picture with tiles", hits)
         this.root.focus.focus(this.palette.field)
     }
-    private fn open(file: String) { this.remember(); this.bring(file) }
+    private fn open(file: String) { if speed.isReport(file) { this.openReport(file); return } this.remember(); this.bring(file) }
+    private fn openReport(file: String) {
+        match speed.read(file, disk.read(file)) {
+            Ok(run) => { this.speed.show(run); this.page(4) }
+            Err(problem) => { this.say(problem, true); this.remember(); this.bring(file) }
+        }
+    }
+    // The times of the running game, unless a report is open.
+    private fn measure(dt: Float) {
+        let wanted = this.speed.visible && !this.speed.reported()
+        this.pane.watch(wanted || this.speed.recording)
+        this.speed.playing = this.pane.live()
+        this.speed.empty = match this.pane.where { "window" => "A game in its own window has a monitor of its own. Press F3 there.", _ => match system.mobile() { true => "Open a report of a game to see it here.", false => "Run the game to see where its time goes, or open a report from the files." } }
+        this.measured += dt
+        if this.measured < 0.1 { return }
+        this.measured = 0
+        match this.pane.timings() {
+            Some(times) => { this.speed.recording = times.recording; if wanted && times.frames.length > 0 { this.speed.show(speed.live(times)) } }
+            None => { this.speed.recording = false }
+        }
+    }
     private fn bring(file: String) {
         var index = this.sheetOf(file)
         if index < 0 {
@@ -1539,6 +1563,7 @@ class Shell extends App {
                 entry("Problems", "Ctrl Shift M", has, fn() { this.page(0) }, true),
                 entry("Output", "Ctrl Shift U", has, fn() { this.page(1) }),
                 entry("Debugger", "Ctrl Shift Y", has, fn() { this.page(3) }),
+                entry("Performance", "Ctrl Shift R", has, fn() { this.page(4) }),
                 entry("Copy the output", "", has && this.output.text() != "", fn() { _ = system.setClipboard(this.output.text()) }),
                 entry("Switch between picture and text", "Ctrl E", file && (this.paged() || this.desk().length > 0 || this.levelled()), fn() { this.switchView() }, true),
                 entry("Light colors", "", true, fn() { this.bright = !this.bright; this.dress(); this.keepPreferences() }, true, this.bright),
@@ -1811,7 +1836,7 @@ class Shell extends App {
         this.wanted.skin = [parts.FlatSkin()]
         this.wire()
 
-        let controls: [ui.Control] = [this.welcome, this.area, this.stage, this.inspector, this.inspectorEdge, this.trail, this.tabs, this.bar, this.panelEdge, this.pages, this.notes, this.output, this.results, this.calls, this.values, this.callsEdge,
+        let controls: [ui.Control] = [this.welcome, this.area, this.stage, this.inspector, this.inspectorEdge, this.trail, this.tabs, this.bar, this.panelEdge, this.pages, this.notes, this.output, this.speed, this.speed.table, this.speed.record, this.speed.back, this.results, this.calls, this.values, this.callsEdge,
             this.wanted, this.shut, this.tree, this.add, this.sideEdge, this.menu, this.finder, this.play, this.modeTool, this.bug, this.onward, this.over, this.into, this.out, this.stop, this.panelTool,
             this.more, this.titles, this.exporter, this.naming, this.palette, this.options, this.ask]
         for control in controls {
@@ -1900,6 +1925,7 @@ class Shell extends App {
         this.tree.asked.connect(fn(found: [parts.Entry]) { this.treeMenu(found) })
         this.tabs.picked.connect(fn(index: Int) { this.pick(index) })
         this.tabs.closed.connect(fn(index: Int) { if index == this.sheets.length { this.closeGame() } else { this.close(index) } })
+        this.speed.record.clicked.connect(fn(on: Bool) { this.speed.recording = true; this.pane.record() })
         this.pages.picked.connect(fn(index: Int) { this.page(index) })
         this.notes.picked.connect(fn(note: parts.Note) { this.openAt(note.path, note.line, note.from) })
         this.results.picked.connect(fn(note: parts.Note) { this.openAt(note.path, note.line, note.from) })
@@ -1989,6 +2015,7 @@ class Shell extends App {
             let c = this.look.colors
             if this.fault == "" && strings.contains(line.0, "error:") { this.fault = strings.trim(line.0) }
             this.wordy = true
+            if strings.startsWith(line.0, "Report: ") { this.openReport(path.join(this.project, strings.trim(substring(line.0, 8, line.0.length - 8)))) }
             this.output.write(line.0, match strings.contains(line.0, "error:") { true => c.error, false => match line.1 { true => c.warning, false => c.text } })
         })
         this.runner.ended.connect(fn(status: Int) {
@@ -2108,6 +2135,7 @@ class Shell extends App {
         this.output.visible = panel && this.pages.selected == 1
         this.results.visible = panel && this.pages.selected == 2
         this.wanted.visible = this.results.visible
+        if !panel { this.speed.lay(false, Box(left, low, 0, 0)) }
         let looking = panel && this.pages.selected == 3
         this.calls.visible = looking && this.session.paused
         this.values.visible = this.calls.visible
@@ -2123,6 +2151,7 @@ class Shell extends App {
             this.calls.place(left, low + titles + 2, across, tall - titles - 2)
             this.callsEdge.place(left + across - 3, low + titles + 2, 7, tall - titles - 2)
             this.values.place(left + across + 1, low + titles + 2, width - across - 1, tall - titles - 2)
+            this.speed.lay(this.pages.selected == 4, Box(left, low + titles + 2, width, tall - titles - 2))
             this.wanted.place(left + 14, low + titles + 8, min(420, width - 28), 26)
             this.results.place(left, low + titles + 40, width, tall - titles - 40)
         }
@@ -2228,6 +2257,7 @@ class Shell extends App {
             if pressed("m") { this.page(0) }
             if pressed("u") { this.page(1) }
             if pressed("y") { this.page(3) }
+            if pressed("r") { this.page(4) }
             if pressed("t") { this.reopen() }
             if pressed("\\") { this.edit(fn() { this.area.jumpBracket() }) }
             return
@@ -2273,6 +2303,7 @@ class Shell extends App {
         this.service.poll()
         this.runner.poll()
         this.exporter.step()
+        this.measure(dt)
         // A program without a window only has its output.
         if this.wordy && this.pane.waited() > 1 && !this.pane.open { this.wordy = false; this.page(1) }
         for sheet in this.sheets { this.settle(sheet) }
