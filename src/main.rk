@@ -52,6 +52,7 @@ class Choice {
 
 class Shell extends App {
     private var root: ui.Root = ui.Root()
+    private var sampling: Bool = false
     private var look: look.Look = look.Look()
     private var area: parts.CodePage
     private var project: String = ""
@@ -1799,8 +1800,8 @@ class Shell extends App {
     }
     override fn init() {
         gfx.scaleMode("window")
+        // Size the embedded game during update at the density used to draw it.
         gfx.sharp()
-        gfx.antialias(4)
         display.keyboardPan(false)
         // Without the clock of the display, its speed is a guess.
         if !display.vsync() { castrelConfigure(60, 60, false, false, true) }
@@ -2446,10 +2447,19 @@ class Shell extends App {
         return "The program runs. F6 pauses it."
     }
     override fn draw() {
+        // The page designer matches the game's multisampled controls pixel for pixel.
+        if this.sampling != this.paged() {
+            this.sampling = this.paged()
+            gfx.antialias(match this.sampling { true => 4, false => 1 })
+        }
+        clear(this.look.colors.page)
+    }
+
+    override fn drawUI() {
+        if !this.sampling { gfx.smoothUI(true) }
         this.area.found = match this.bar.visible && this.sheets.length > 0 { true => this.bar.current(), false => [] }
         this.area.foundLength = this.bar.words.value.length
         let c = this.look.colors
-        clear(c.page)
         if this.pane.filling { this.pane.screen.drawTree(); return }
         let safe = display.safeArea()
         let compact = this.compact()
@@ -2590,6 +2600,7 @@ fn main() {
         }
     }
     let config = GameConfig(width, height, "CASIDE", scale)
+    config.uiSharpness = ui.NATIVE
     config.resizable = true
     config.vsync = true
     config.targetFPS = 240

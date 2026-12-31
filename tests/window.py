@@ -665,6 +665,34 @@ def log(w):
     return Path(w.project, "log").read_text().splitlines()
 
 
+def compact_preview(w):
+    """The 2x preview fills its pane and a press puts a marker under the pointer."""
+    from PIL import Image
+    w.environment["CASIDE_SIZE"] = "phone"
+    w.main.write_text("""import game
+import game.graphics as gfx
+class Demo extends App {
+    var x: Float = -20
+    var y: Float = -20
+    override fn init() { gfx.scaleMode("stretch") }
+    override fn update(dt: Float) {
+        if pressed("mouse1") { this.x = mouseX(); this.y = mouseY() }
+    }
+    override fn draw() {
+        clear(0x1b3561)
+        gfx.rectangle(this.x - 5, this.y - 5, 10, 10, gfx.Color(0xf01c5c))
+    }
+}
+fn main() { run(Demo(), 320, 180, "Preview", 2) }
+""")
+    shot = w.data.parent / "preview.png"
+    w.play("ctrl f5", 170, *click("mouse=100,265"), renderer="gl", extra=["--screenshot", shot])
+    image = Image.open(shot).convert("RGB")
+    assert image.size == (1544, 720)
+    assert image.getpixel((40, 460)) == (27, 53, 97)
+    assert image.getpixel((200, 530)) == (240, 28, 92)
+
+
 def shows_games_in_a_tab(w):
     """The game takes all keys until Shift Esc, and those keys change no file."""
     played(w)
@@ -1109,7 +1137,7 @@ def run(test):
             return f"{test.__name__}:{error.__traceback__.tb_next.tb_lineno}: {error!r}"[:600]
 
 
-tests = [legacy_sources, prefers_rk, project_entry, shows_where_time_goes, changes_names, keeps_open_files_open, refuses_names, lists_uses, exports_for_linux, keeps_the_last_export, saves_before_exports, stops_exports, names_missing_tools, exports_for_the_web, exports_for_android, makes_keys, signs_releases, fits_low_windows, runs_menus, closes_the_side, changes_sizes_without_selecting, changes_the_game_without_selecting, keeps_room_for_files, returns_to_the_start, sorts_tabs, returns_to_games, shows_games_in_a_tab, shows_games_beside_the_files, survives_broken_games, looks_like_the_game, keeps_pages, changes_one_attribute, moves_elements, adds_elements, changes_styles, starts_pages, joins_text_and_picture, keeps_unsaved_pages, opens_broken_pages, changes_files_beside_brackets, survives_empty_lists, changes_found_text, keeps_the_palette_open, edits_lines, erases_where_the_cursor_is, switches_files, goes_back, finds_again, saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
+tests = [compact_preview, legacy_sources, prefers_rk, project_entry, shows_where_time_goes, changes_names, keeps_open_files_open, refuses_names, lists_uses, exports_for_linux, keeps_the_last_export, saves_before_exports, stops_exports, names_missing_tools, exports_for_the_web, exports_for_android, makes_keys, signs_releases, fits_low_windows, runs_menus, closes_the_side, changes_sizes_without_selecting, changes_the_game_without_selecting, keeps_room_for_files, returns_to_the_start, sorts_tabs, returns_to_games, shows_games_in_a_tab, shows_games_beside_the_files, survives_broken_games, looks_like_the_game, keeps_pages, changes_one_attribute, moves_elements, adds_elements, changes_styles, starts_pages, joins_text_and_picture, keeps_unsaved_pages, opens_broken_pages, changes_files_beside_brackets, survives_empty_lists, changes_found_text, keeps_the_palette_open, edits_lines, erases_where_the_cursor_is, switches_files, goes_back, finds_again, saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
          pauses_programs, debugs_new_code, stops_programs, completes, completes_locals, completes_broken_files, completes_imports, completes_overrides, completes_loosely, completes_with_the_mouse, marks_shaders, marks_tables, marks_pages, copies_from_broken_pages, finds_templates, completes_shaders, formats, jumps, paints, fills_and_undoes, places_things, moves_and_edits_things, types_fast, makes_levels, switches_to_text, keeps_unsaved_levels]
 wanted = sys.argv[2:]
 with concurrent.futures.ThreadPoolExecutor(4) as pool:
