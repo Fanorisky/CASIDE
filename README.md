@@ -6,10 +6,10 @@ CASIDE is an editor for Rook games. Open a project, run the game beside its sour
 
 Keep `CASIDE` and `CastrelEngine` in the same directory. The editor uses the panels package from `../CastrelEngine/examples/panels` and needs a Castrel build with `drawUI()` and `game.embed.Host.preview()`.
 
-From the CASIDE checkout, install the [Linux build dependencies](https://github.com/Fanorisky/CastrelEngine#build-on-linux) and build the matching engine. Skip the clone if you already have that checkout.
+From the CASIDE checkout, install the [Linux build dependencies](https://github.com/Fanorisky/CastrelEngine/tree/preview-runtime#build-on-linux) and build the matching engine. Skip the clone if you already have that checkout.
 
 ```sh
-git clone --recurse-submodules --branch preview-playground https://github.com/Fanorisky/CastrelEngine.git ../CastrelEngine
+git clone --recurse-submodules --branch preview-runtime https://github.com/Fanorisky/CastrelEngine.git ../CastrelEngine
 cmake -S ../CastrelEngine -B ../CastrelEngine/build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build ../CastrelEngine/build -j 2
 export CASIDE_ROOK="$(cd ../CastrelEngine/build && pwd)/rook"
