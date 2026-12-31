@@ -1691,7 +1691,7 @@ class Shell extends App {
     // Text that is not saved yet also stays, so closing the window never loses it.
     private fn keep() {
         if this.project == "" { return }
-        var state = "${this.current} ${this.pane.where} ${this.pane.known} ${this.pane.format} ${this.pane.share} ${this.exporter.base} ${this.exporter.chosen} ${this.exporter.fast} ${this.exporter.way} ${this.exporter.key.value} ${this.exporter.alias.value} ${strings.join(this.exporter.made, " ")}"
+        var state = "${this.current} ${this.pane.where} ${this.pane.known} ${this.pane.automatic} ${this.pane.format} ${this.pane.share} ${this.exporter.base} ${this.exporter.chosen} ${this.exporter.fast} ${this.exporter.way} ${this.exporter.key.value} ${this.exporter.alias.value} ${strings.join(this.exporter.made, " ")}"
         for sheet in this.everything() { for item in sheet.level { state += " ${item.version}" } state += " ${sheet.path} ${sheet.document.version} ${sheet.stored} ${sheet.document.caret.line} ${sheet.document.caret.column}" }
         var stops = ""
         for pair in this.session.stops.items() { for stop in pair.1 { stops += "${stop.line}\t${pair.0}\n" } }
@@ -1703,6 +1703,7 @@ class Shell extends App {
         data.setInt("current", this.current)
         data.setString("where", this.pane.where)
         data.setBool("played", this.pane.known)
+        data.setBool("autoPreview", this.pane.automatic)
         data.setInt("size", this.pane.format)
         data.setFloat("share", this.pane.share)
         data.setString("stops", stops)
@@ -1746,6 +1747,7 @@ class Shell extends App {
         for i in 0..this.exporter.made.length { this.exporter.made[i] = data.getString("exported_${i}", "") }
         this.pane.where = data.getString("where", "tab")
         this.pane.known = data.getBool("played", false)
+        this.pane.automatic = data.getBool("autoPreview", true)
         this.pane.format = int(clamp(data.getInt("size", 0), 0, play.sizes().length - 1))
         this.pane.share = clamp(data.getFloat("share", 0.5), 0.2, 0.8)
         var current = 0
@@ -1962,6 +1964,9 @@ class Shell extends App {
                 let name = match list[i].width > 0 { true => "${list[i].name}  ${list[i].width} × ${list[i].height}", false => list[i].name }
                 hits.push(parts.Hit(name, "", match i == this.pane.format { true => "✓", false => "" }, fn() { this.pane.use(i); this.root.focus.focus(this.pane.screen) }))
             }
+            hits.push(parts.Hit("Auto preview quality", "", match this.pane.automatic { true => "✓", false => "" }, fn() {
+                this.pane.automatic = !this.pane.automatic
+            }))
             this.options.open(box.x, box.y + box.h + 3, hits)
         })
         for tool in [this.pane.hold, this.pane.once, this.pane.sound] { tool.clicked.connect(fn(on: Bool) { this.root.focus.focus(this.pane.screen) }) }

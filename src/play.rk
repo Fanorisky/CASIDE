@@ -9,6 +9,7 @@ import game.input as input
 import game.ui as ui
 import look
 import parts
+import time
 
 class Size {
     var name: String
@@ -31,6 +32,45 @@ class Screen extends parts.Part {
 }
 
 private fn tool(style: look.Look, icon: String, hint: String) -> parts.Tool { let made = parts.Tool(style, icon); made.hint = hint; return made }
+
+// Only a game beside the code can trade picture quality for editor time.
+private class Preview {
+    var scale: Float = 1
+    var fps: Int = -1
+    private var last: Int = -1
+    private var spent: Int = 0
+    private var frames: Int = 0
+    private var quick: Int = 0
+    private var editingUntil: Int = 0
+
+    fn update(now: Int, auto: Bool, visible: Bool, beside: Bool, focused: Bool, editing: Bool, measuring: Bool) {
+        if !auto || measuring || !visible || !beside || focused {
+            this.scale = 1
+            this.fps = -1
+            if auto && !measuring && !visible { this.fps = 0 }
+            this.last = -1
+            this.spent = 0
+            this.frames = 0
+            this.quick = 0
+            this.editingUntil = 0
+            return
+        }
+        if editing { this.editingUntil = now + 450 }
+        this.fps = match now < this.editingUntil { true => 30, false => 60 }
+        let before = this.last
+        this.last = now
+        if before < 0 || now <= before { return }
+        this.frames += 1
+        this.spent += int(min(100, now - before))
+        if this.frames < 40 { return }
+        // Drop a step after sustained slow frames. Require two fast windows to go back up.
+        if this.spent > 800 { this.scale = max(0.5, this.scale - 0.25) }
+        if this.spent < 700 { this.quick += 1 } else { this.quick = 0 }
+        if this.quick >= 2 { this.scale = min(1, this.scale + 0.25); this.quick = 0 }
+        this.frames = 0
+        this.spent = 0
+    }
+}
 
 class Pane {
     var look: look.Look
@@ -60,6 +100,9 @@ class Pane {
     var share: Float = 0.5
     var format: Int = 0
     var stopped: Bool = false
+    var automatic: Bool = true
+    private var preview: Preview = Preview()
+    private var watching: Bool = false
     var attached: events.Signal<Bool> = events.Signal<Bool>()
     var sized: events.Signal<Box> = events.Signal<Box>()
     // "", "starting", "running", "ended" or "failed".
@@ -71,7 +114,7 @@ class Pane {
     private var own: (Int, Int) = (0, 0)
     private var muted: Bool = false
     private var counted: Int = 0
-    private var clock: Float = 0
+    private var clock: Int = 0
     private var rate: Int = 0
     // Pictures of the last moment that were not ready in time.
     private var late: Int = 0
@@ -124,6 +167,8 @@ class Pane {
         this.hosts = [embed.Host()]
         this.phase = "starting"
         this.since = 0
+        this.preview = Preview()
+        this.clock = 0
         this.counted = 0
         this.missed = 0
         this.late = 0
@@ -144,7 +189,10 @@ class Pane {
     fn close() { this.drop(); this.open = false; this.front = false; this.filling = false; this.phase = "" }
     private fn drop() { for host in this.hosts { host.close() } this.hosts.clear() }
     // Looks at the times of the game while someone wants them.
-    fn watch(on: Bool) { for host in this.hosts { host.watch(on) } }
+    fn watch(on: Bool) {
+        this.watching = on
+        for host in this.hosts { host.watch(on) }
+    }
     fn record() { for host in this.hosts { host.record() } }
     fn timings() -> core.Option<embed.Timings> { for host in this.hosts { if this.live() { return host.timings() } } return core.Option<embed.Timings>.None }
     fn pause() { for host in this.hosts { host.pause(!host.paused) } }
@@ -220,7 +268,7 @@ class Pane {
     // Where the picture begins. An old picture keeps its size until the next one arrives.
     private fn corner(host: embed.Host) -> Vec2 {
         let sharp = gfx.sharpness()
-        return Vec2(floor((this.room.x + this.room.w / 2) * sharp - host.width() / 2 + 0.5) / sharp, floor((this.room.y + this.room.h / 2) * sharp - host.height() / 2 + 0.5) / sharp)
+        return Vec2(floor((this.room.x + this.room.w / 2) * sharp - host.displayWidth() / 2 + 0.5) / sharp, floor((this.room.y + this.room.h / 2) * sharp - host.displayHeight() / 2 + 0.5) / sharp)
     }
     // `free` is false while a list or a question lies above.
     fn step(dt: Float, free: Bool) {
@@ -237,8 +285,26 @@ class Pane {
                 this.front = true
                 this.attached.emit(true)
             }
-            this.clock += dt
-            if this.clock >= 0.5 { this.rate = int(floor((host.shown() - this.counted) / this.clock + 0.5)); this.late = host.repeated() - this.missed; this.counted = host.shown(); this.missed = host.repeated(); this.clock = 0 }
+            let now = time.monotonicMillis()
+            if this.live() {
+                let scale = this.preview.scale
+                let fps = this.preview.fps
+                let editing = input.typedText() != "" || pressed("backspace") || pressed("delete") || this.edge.used()
+                this.preview.update(now, this.automatic, this.shows(), this.beside(), this.holds() || this.filling ||
+                    host.paused || this.stopped, editing, this.watching)
+                if fps != this.preview.fps || scale != this.preview.scale {
+                    host.preview(this.preview.scale, this.preview.fps)
+                }
+                if this.clock == 0 { this.clock = now }
+                let elapsed = now - this.clock
+                if elapsed >= 500 {
+                    this.rate = int(floor(1000.0 * (host.shown() - this.counted) / elapsed + 0.5))
+                    this.late = host.repeated() - this.missed
+                    this.counted = host.shown()
+                    this.missed = host.repeated()
+                    this.clock = now
+                }
+            }
             let corner = this.corner(host)
             let sharp = gfx.sharpness()
             let kept = match input.modifier("shift") { true => ["f5", "escape"], false => ["f5"] }
@@ -260,7 +326,8 @@ class Pane {
         for host in this.hosts {
             if !this.live() || host.width() == 0 { continue }
             let speed = match host.paused || this.stopped { true => "", false => "${this.rate} fps" + match this.late > 1 { true => "   ${this.late} late", false => "" } }
-            for text in ["${host.width()} × ${host.height()}   ${speed}", speed] {
+            let ratio = match this.preview.scale < 1 { true => "   ${int(100 * this.preview.scale)}%", false => "" }
+            for text in ["${host.displayWidth()} × ${host.displayHeight()}${ratio}   ${speed}", speed] {
                 if this.look.noteWidth(text) > right - left { continue }
                 this.look.note(text, right - this.look.noteWidth(text), this.bar.y, this.bar.h, match this.late > 1 && speed != "" { true => c.warning, false => c.muted })
                 break
@@ -320,4 +387,22 @@ class Pane {
         gfx.outline(x, y, wide, 24, 1, gfx.Color(c.strong), 5)
         this.look.note(line, x + 10, y, 24, c.text)
     }
+}
+
+test "preview adapts only while editing beside a game" {
+    let p = Preview()
+    for i in 0..81 { p.update(i * 23, true, true, true, false, false, false) }
+    assert(p.scale == 0.5 && p.fps == 60, "lower the cost of slow frames")
+    p.update(1850, true, true, true, false, true, false)
+    assert(p.fps == 30, "reserve time to type")
+    for i in 1..81 { p.update(1850 + i * 15, true, true, true, false, false, false) }
+    assert(p.fps == 60 && p.scale == 0.75, "recover after two quick windows")
+    p.update(3100, true, true, true, true, false, false)
+    assert(p.fps == -1 && p.scale == 1, "focus restores the whole picture")
+    p.update(3120, true, false, false, false, false, false)
+    assert(p.fps == 0, "hidden games need no copies")
+    p.update(3140, true, false, false, false, false, true)
+    assert(p.fps == -1 && p.scale == 1, "profiling sees the game at its own rate")
+    p.update(3160, false, true, true, false, true, false)
+    assert(p.fps == -1 && p.scale == 1, "manual override")
 }
