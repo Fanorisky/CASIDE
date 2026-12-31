@@ -739,6 +739,41 @@ def shows_games_beside_the_files(w):
     assert not games(w), "a game outlives the window"
 
 
+def reloads_legacy_module(w):
+    """A .rk game picks up a .rook edit while its preview stays open."""
+    from PIL import Image
+    w.environment["CASIDE_SIZE"] = "1280x800"
+    shade = w.project / "src/shade.rook"
+    shade.write_text("namespace shade\nfn color() -> Int { return 0x1b3561 }\n")
+    w.main.write_text("""import fs
+import game
+import game.graphics as gfx
+import shade
+class Demo extends App {
+    var previous: Int = 0
+    override fn init() { gfx.scaleMode("stretch") }
+    override fn update(dt: Float) {
+        if this.previous != shade.color() {
+            let old = match fs.readText("colors") { Ok(text) => text, Err(_) => "" }
+            _ = fs.writeText("colors", old + "${this.previous} ${shade.color()}\\n")
+            this.previous = shade.color()
+        }
+    }
+    override fn draw() { clear(this.previous) }
+}
+fn main() { run(Demo(), 320, 180, "Live", 2) }
+""")
+    shot = w.data.parent / "live.png"
+    w.play("ctrl p", "text=shade.rook", "enter", 5, "ctrl shift p", "text=run%20beside", "enter", 5,
+           "ctrl f5", 240, "ctrl home", "down", "home", "shift end",
+           "text=fn%20color()%20-%3E%20Int%20%7B%20return%200x175b53%20%7D", "ctrl s", 220,
+           renderer="gl", extra=["--screenshot", shot])
+    assert "0x175b53" in shade.read_text(), shade.read_text()
+    assert (w.project / "colors").read_text().splitlines() == [f"0 {0x1b3561}", f"{0x1b3561} {0x175b53}"]
+    assert Image.open(shot).convert("RGB").getpixel((1000, 400)) == (23, 91, 83)
+    assert not games(w)
+
+
 def survives_broken_games(w):
     played(w)
     w.play("ctrl f5", 300, "q", 90, *click("mouse=960,522"), 300, "text=again", 10, "shift f5", 20, "text=//", "ctrl s", 5)
@@ -1162,7 +1197,7 @@ def run(test):
             return f"{test.__name__}:{error.__traceback__.tb_next.tb_lineno}: {error!r}"[:600]
 
 
-tests = [compact_preview, preview_settings, legacy_sources, prefers_rk, project_entry, shows_where_time_goes, changes_names, keeps_open_files_open, refuses_names, lists_uses, exports_for_linux, keeps_the_last_export, saves_before_exports, stops_exports, names_missing_tools, exports_for_the_web, exports_for_android, makes_keys, signs_releases, fits_low_windows, runs_menus, closes_the_side, changes_sizes_without_selecting, changes_the_game_without_selecting, keeps_room_for_files, returns_to_the_start, sorts_tabs, returns_to_games, shows_games_in_a_tab, shows_games_beside_the_files, survives_broken_games, looks_like_the_game, keeps_pages, changes_one_attribute, moves_elements, adds_elements, changes_styles, starts_pages, joins_text_and_picture, keeps_unsaved_pages, opens_broken_pages, changes_files_beside_brackets, survives_empty_lists, changes_found_text, keeps_the_palette_open, edits_lines, erases_where_the_cursor_is, switches_files, goes_back, finds_again, saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
+tests = [compact_preview, preview_settings, reloads_legacy_module, legacy_sources, prefers_rk, project_entry, shows_where_time_goes, changes_names, keeps_open_files_open, refuses_names, lists_uses, exports_for_linux, keeps_the_last_export, saves_before_exports, stops_exports, names_missing_tools, exports_for_the_web, exports_for_android, makes_keys, signs_releases, fits_low_windows, runs_menus, closes_the_side, changes_sizes_without_selecting, changes_the_game_without_selecting, keeps_room_for_files, returns_to_the_start, sorts_tabs, returns_to_games, shows_games_in_a_tab, shows_games_beside_the_files, survives_broken_games, looks_like_the_game, keeps_pages, changes_one_attribute, moves_elements, adds_elements, changes_styles, starts_pages, joins_text_and_picture, keeps_unsaved_pages, opens_broken_pages, changes_files_beside_brackets, survives_empty_lists, changes_found_text, keeps_the_palette_open, edits_lines, erases_where_the_cursor_is, switches_files, goes_back, finds_again, saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
          pauses_programs, debugs_new_code, stops_programs, completes, completes_locals, completes_broken_files, completes_imports, completes_overrides, completes_loosely, completes_with_the_mouse, marks_shaders, marks_tables, marks_pages, copies_from_broken_pages, finds_templates, completes_shaders, formats, jumps, paints, fills_and_undoes, places_things, moves_and_edits_things, types_fast, makes_levels, switches_to_text, keeps_unsaved_levels]
 wanted = sys.argv[2:]
 with concurrent.futures.ThreadPoolExecutor(4) as pool:

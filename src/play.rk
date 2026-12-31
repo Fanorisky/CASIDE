@@ -128,7 +128,7 @@ class Pane {
         this.hold = tool(style, "pause", "")
         this.once = tool(style, "step", "One frame")
         this.size = parts.Tool(style, "screens", "Fill")
-        this.size.hint = "Size of the screen"
+        this.size.hint = "Screen size and preview quality"
         this.sound = tool(style, "speaker", "")
         this.side = tool(style, "split", "")
         this.apart = tool(style, "apart", "Move to its own window. The game starts again.")
@@ -150,7 +150,19 @@ class Pane {
         for tool in this.row() { list.push(tool) }
         return list
     }
-    fn hints() { for tool in this.row() { tool.drawHint() } }
+    fn hints() {
+        if this.size.hovered {
+            this.size.hint = "Screen size and preview quality"
+            if this.live() {
+                for host in this.hosts {
+                    let how = match host.sharedTexture() { true => "Shared texture", false => "Pixel copy" }
+                    let limit = match this.preview.fps > 0 { true => " · up to ${this.preview.fps} fps", false => "" }
+                    this.size.hint = "Screen size and quality · ${how} ${host.width()} × ${host.height()}${limit}"
+                }
+            }
+        }
+        for tool in this.row() { tool.drawHint() }
+    }
     // Seconds that the program runs without a picture.
     fn waited() -> Float { return match this.phase { "starting" => this.since, _ => 0.0 } }
     fn live() -> Bool { return this.phase == "running" }
