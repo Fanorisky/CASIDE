@@ -1964,9 +1964,9 @@ class Shell extends App {
                 let name = match list[i].width > 0 { true => "${list[i].name}  ${list[i].width} × ${list[i].height}", false => list[i].name }
                 hits.push(parts.Hit(name, "", match i == this.pane.format { true => "✓", false => "" }, fn() { this.pane.use(i); this.root.focus.focus(this.pane.screen) }))
             }
-            hits.push(parts.Hit("Auto preview quality", "", match this.pane.automatic { true => "✓", false => "" }, fn() {
+            hits.push(parts.Hit("Auto preview quality", "", "", fn() {
                 this.pane.automatic = !this.pane.automatic
-            }))
+            }, "", true, this.pane.automatic, true))
             this.options.open(box.x, box.y + box.h + 3, hits)
         })
         for tool in [this.pane.hold, this.pane.once, this.pane.sound] { tool.clicked.connect(fn(on: Bool) { this.root.focus.focus(this.pane.screen) }) }

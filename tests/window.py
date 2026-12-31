@@ -136,11 +136,23 @@ def follows_errors(w):
 
 
 def stops_programs(w):
-    w.main.write_text('import time\nimport fs\nfn main() {\n    fs.writeText("started", "")\n    time.sleepMillis(4000)\n    fs.writeText("late", "")\n}\n')
-    w.play("ctrl f5", 200, "shift f5", 10)
+    """The stopped process must be gone when the editor writes the next file."""
+    w.main.write_text("""import time
+import fs
+fn main() {
+    _ = fs.writeText("started", "")
+    for i in 0..3000 {
+        let go = match fs.exists("continue.txt") { Ok(ready) => ready, Err(_) => false }
+        if go { _ = fs.writeText("late", ""); return }
+        time.sleepMillis(10)
+    }
+}
+""")
+    w.play("ctrl f5", 200, "shift f5", 10, "ctrl n", "ctrl a", "text=continue.txt", "enter", "ctrl s", 60)
     assert Path(w.project, "started").exists()
-    time.sleep(4.5)
+    assert Path(w.project, "continue.txt").exists()
     assert not Path(w.project, "late").exists()
+    assert not games(w)
 
 
 def completes(w):
@@ -705,6 +717,19 @@ def shows_games_in_a_tab(w):
     assert session["where"] == "tab" and session["played"], session
 
 
+def preview_settings(w):
+    """The size and auto quality have independent checkmarks and survive a restart."""
+    played(w)
+    sizes = [*click("mouse=355,86"), 3]
+    w.play("ctrl f5", 220, *sizes, "down", "enter", 15, *sizes, "text=a", "enter")
+    session = w.session()
+    assert session["size"] == 1 and not session["autoPreview"], session
+    w.play("ctrl f5", 220, *sizes, "text=a", "enter")
+    session = w.session()
+    assert session["size"] == 1 and session["autoPreview"], session
+    assert w.main.read_text() == PLAYED and not games(w)
+
+
 def shows_games_beside_the_files(w):
     played(w)
     w.play("ctrl shift p", "text=run%20beside", 5, "enter", 5, "ctrl f5", 300, "text=//", "ctrl s", 5, *click("mouse=1300,400"), 5, "text=hi", 10)
@@ -1137,7 +1162,7 @@ def run(test):
             return f"{test.__name__}:{error.__traceback__.tb_next.tb_lineno}: {error!r}"[:600]
 
 
-tests = [compact_preview, legacy_sources, prefers_rk, project_entry, shows_where_time_goes, changes_names, keeps_open_files_open, refuses_names, lists_uses, exports_for_linux, keeps_the_last_export, saves_before_exports, stops_exports, names_missing_tools, exports_for_the_web, exports_for_android, makes_keys, signs_releases, fits_low_windows, runs_menus, closes_the_side, changes_sizes_without_selecting, changes_the_game_without_selecting, keeps_room_for_files, returns_to_the_start, sorts_tabs, returns_to_games, shows_games_in_a_tab, shows_games_beside_the_files, survives_broken_games, looks_like_the_game, keeps_pages, changes_one_attribute, moves_elements, adds_elements, changes_styles, starts_pages, joins_text_and_picture, keeps_unsaved_pages, opens_broken_pages, changes_files_beside_brackets, survives_empty_lists, changes_found_text, keeps_the_palette_open, edits_lines, erases_where_the_cursor_is, switches_files, goes_back, finds_again, saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
+tests = [compact_preview, preview_settings, legacy_sources, prefers_rk, project_entry, shows_where_time_goes, changes_names, keeps_open_files_open, refuses_names, lists_uses, exports_for_linux, keeps_the_last_export, saves_before_exports, stops_exports, names_missing_tools, exports_for_the_web, exports_for_android, makes_keys, signs_releases, fits_low_windows, runs_menus, closes_the_side, changes_sizes_without_selecting, changes_the_game_without_selecting, keeps_room_for_files, returns_to_the_start, sorts_tabs, returns_to_games, shows_games_in_a_tab, shows_games_beside_the_files, survives_broken_games, looks_like_the_game, keeps_pages, changes_one_attribute, moves_elements, adds_elements, changes_styles, starts_pages, joins_text_and_picture, keeps_unsaved_pages, opens_broken_pages, changes_files_beside_brackets, survives_empty_lists, changes_found_text, keeps_the_palette_open, edits_lines, erases_where_the_cursor_is, switches_files, goes_back, finds_again, saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
          pauses_programs, debugs_new_code, stops_programs, completes, completes_locals, completes_broken_files, completes_imports, completes_overrides, completes_loosely, completes_with_the_mouse, marks_shaders, marks_tables, marks_pages, copies_from_broken_pages, finds_templates, completes_shaders, formats, jumps, paints, fills_and_undoes, places_things, moves_and_edits_things, types_fast, makes_levels, switches_to_text, keeps_unsaved_levels]
 wanted = sys.argv[2:]
 with concurrent.futures.ThreadPoolExecutor(4) as pool:
