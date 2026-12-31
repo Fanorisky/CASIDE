@@ -150,7 +150,7 @@ class Studio {
         made.fetch = fn(file: String) -> [parts.Sheet] { let fetch = this.fetch; return fetch(file) }
         for file in this.sheetsIn(folder) { made.sheets.push(disk.inside(file, folder)) }
         let sources: [String] = []
-        this.walk(this.project, [".rook"], sources, 0)
+        this.walk(this.project, [".rk", ".rook"], sources, 0)
         var styles: [String] = []
         var pieces: [String] = []
         var size = Vec2(0, 0)
@@ -303,8 +303,11 @@ class Studio {
         let say = this.say
         let name = strings.replace(path.name(b.name), ".ui", "")
         if !strings.contains("abcdefghijklmnopqrstuvwxyz", strings.lower(substring(name, 0, 1))) || strings.contains(name, "-") || strings.contains(name, " ") { say("A module needs a name of letters and digits"); return }
-        let file = path.join(this.project, "src/${name}.rook")
-        if disk.exists(file) { say("src/${name}.rook already exists"); return }
+        for suffix in [".rk", ".rook"] {
+            let module = "src/${name}${suffix}"
+            if disk.exists(path.join(this.project, module)) { say("${module} already exists"); return }
+        }
+        let file = path.join(this.project, "src/${name}.rk")
         let names = [b.name]
         for style in b.styleNames() { names.push(style) }
         for piece in b.pieceNames() { names.push(piece) }
@@ -315,7 +318,7 @@ class Studio {
         let hint = this.hint
         made()
         let config = match fs.readText(path.join(this.project, "rook.json")) { Ok(text) => text, Err(_) => "" }
-        if strings.contains(config, "\"panels\"") || system.mobile() { hint("Made src/${name}.rook. ${name}.load() gives the page"); return }
+        if strings.contains(config, "\"panels\"") || system.mobile() { hint("Made src/${name}.rk. ${name}.load() gives the page"); return }
         this.trouble = ""
         match this.adder.start(this.tool, ["add", "registry:panels"], this.project) { Ok(_) => hint("Adding the package panels"), Err(message) => say(message) }
     }
@@ -379,7 +382,7 @@ class Studio {
                 return
             }
             let sources: [String] = []
-            this.walk(path.join(this.project, "src"), [".rook"], sources, 0)
+            this.walk(path.join(this.project, "src"), [".rk", ".rook"], sources, 0)
             var data = ""
             for e in b.at(b.first()) { data = e.get("data") }
             // Without a name of its own, the page uses what its code already says.

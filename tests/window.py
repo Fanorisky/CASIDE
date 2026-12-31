@@ -20,8 +20,8 @@ class Window:
     def __init__(self, folder):
         self.project, self.data = Path(folder, "demo"), Path(folder, "data")
         (self.project / "src").mkdir(parents=True)
-        (self.project / "rook.json").write_text('{"name": "demo", "entry": "src/main.rook"}')
-        self.main = self.project / "src/main.rook"
+        (self.project / "rook.json").write_text('{"name": "demo", "entry": "src/main.rk"}')
+        self.main = self.project / "src/main.rk"
         self.main.write_text(MAIN)
         self.environment = dict(os.environ, XDG_DATA_HOME=str(self.data), CASIDE_ROOK=rook, CASIDE_SIZE="laptop")
 
@@ -61,6 +61,33 @@ def saves(w):
     assert not list(w.project.rglob("*.caside-new"))
 
 
+def legacy_sources(w):
+    """A named legacy entry takes precedence over the default. Both kinds can be edited."""
+    legacy = w.project / "src/main.rook"
+    legacy.write_text("fn main() {\nprint(1+2)\n}\n")
+    (w.project / "rook.json").write_text(json.dumps({"name": "demo", "entry": "src/main.rook"}))
+    w.play(120, "ctrl shift i", 60, "ctrl s")
+    assert "    print(1 + 2)" in legacy.read_text() and w.main.read_text() == MAIN
+    w.play("ctrl p", "text=main.rk", "enter", 3, "text=//", "ctrl s")
+    assert w.main.read_text() == "//" + MAIN
+
+
+def prefers_rk(w):
+    (w.project / "rook.json").write_text('{"name":"demo"}')
+    legacy = w.project / "src/main.rook"
+    legacy.write_text(MAIN)
+    saves(w)
+    assert legacy.read_text() == MAIN
+
+
+def project_entry(w):
+    custom = w.project / "src/launch.rk"
+    custom.write_text(MAIN)
+    (w.project / "rook.json").write_text(json.dumps({"name": "demo", "entry": "src/launch.rk"}))
+    w.play("text=//", "ctrl s")
+    assert custom.read_text() == "//" + MAIN and w.main.read_text() == MAIN
+
+
 def keeps_unsaved_text(w):
     w.play("text=//%20draft", "enter")
     assert w.main.read_text() == MAIN
@@ -70,8 +97,8 @@ def keeps_unsaved_text(w):
 
 
 def makes_files(w):
-    w.play("ctrl n", "ctrl a", "text=src/enemy.rook", "enter", "text=namespace%20enemy", "ctrl s")
-    assert Path(w.project, "src/enemy.rook").read_text() == "namespace enemy"
+    w.play("ctrl n", "ctrl a", "text=src/enemy.rk", "enter", "text=namespace%20enemy", "ctrl s")
+    assert Path(w.project, "src/enemy.rk").read_text() == "namespace enemy"
 
 
 def asks_before_deleting(w):
@@ -83,8 +110,8 @@ def asks_before_deleting(w):
 
 
 def renames(w):
-    w.play("text=//", "mouse=90,104 mouse3", "mouse=130,206", "mouse=130,206 mouse1", "ctrl a", "text=start.rook", "enter", "ctrl s")
-    assert not w.main.exists() and Path(w.project, "src/start.rook").read_text() == "//" + MAIN
+    w.play("text=//", "mouse=90,104 mouse3", "mouse=130,206", "mouse=130,206 mouse1", "ctrl a", "text=start.rk", "enter", "ctrl s")
+    assert not w.main.exists() and Path(w.project, "src/start.rk").read_text() == "//" + MAIN
 
 
 def loads_outside_changes(w):
@@ -271,7 +298,7 @@ def keeps_unsaved_levels(w):
 def types_fast(w):
     """Letters and Enter in the same frame."""
     w.play("ctrl shift p", "text=new%20file", "enter", 3, "text=made enter", 4, "text=ab enter", "text=c", "ctrl s", 4)
-    made = [file.read_text() for file in w.project.rglob("made.rook")]
+    made = [file.read_text() for file in w.project.rglob("made.rk")]
     assert made == ["ab\nc"], (made, list(w.project.rglob("*")))
 
 
@@ -374,13 +401,13 @@ def menu(x, y):
 
 def keeps_the_palette_open(w):
     """A quick click on the command that opens the list, and one on a command."""
-    w.play(*menu(185, 53), 20, "text=new%20file", "enter", 3, "ctrl a", "text=dots.rook", "enter", 5)
-    assert Path(w.project, "dots.rook").exists()
-    w.play(*menu(185, 53), 20, "text=new%20file", "mouse=800,60", "mouse=800,60 mouse1", 3, "ctrl a", "text=two.rook", "enter", 5)
-    assert Path(w.project, "two.rook").exists()
+    w.play(*menu(185, 53), 20, "text=new%20file", "enter", 3, "ctrl a", "text=dots.rk", "enter", 5)
+    assert Path(w.project, "dots.rk").exists()
+    w.play(*menu(185, 53), 20, "text=new%20file", "mouse=800,60", "mouse=800,60 mouse1", 3, "ctrl a", "text=two.rk", "enter", 5)
+    assert Path(w.project, "two.rk").exists()
     # A click elsewhere closes it, and the letters go to the page.
     w.play(*menu(185, 53), 20, "mouse=300,600", "mouse=300,600 mouse1", 5, "text=//", "ctrl s")
-    assert any("//" in file.read_text() for file in w.project.rglob("*.rook"))
+    assert any("//" in file.read_text() for file in w.project.rglob("*.rk"))
 
 
 def edits_lines(w):
@@ -398,9 +425,9 @@ def erases_where_the_cursor_is(w):
 
 
 def switches_files(w):
-    other = w.project / "src/other.rook"
+    other = w.project / "src/other.rk"
     other.write_text("a\nb\n")
-    w.play("ctrl p", "text=other.rook", "enter", 5, "ctrl tab", 3, "ctrl tab", 3, "text=x", "ctrl s", "alt 1", 3, "text=//", "ctrl s")
+    w.play("ctrl p", "text=other.rk", "enter", 5, "ctrl tab", 3, "ctrl tab", 3, "text=x", "ctrl s", "alt 1", 3, "text=//", "ctrl s")
     assert other.read_text() == "xa\nb\n" and w.main.read_text() == "//" + MAIN, (other.read_text(), w.main.read_text())
     w.play("alt 2", 3, "ctrl w", 3, "ctrl shift t", 5, "text=y", "ctrl s")
     assert "y" in other.read_text(), other.read_text()
@@ -426,13 +453,13 @@ def changes_found_text(w):
                   ["mouse=700,234 mouse1", 3, "ctrl shift k", "ctrl shift k", "ctrl shift k", "ctrl shift k", 5],
                   ["mouse=700,234 mouse1", 3, "ctrl backspace", "ctrl backspace", "ctrl x", 5, "ctrl z", "ctrl z", 5],
                   ["mouse=700,234 mouse1", 3, "f1", "text=delete%20lines", "enter", 5, "f1", "text=undo", "enter", 5],
-                  ["ctrl n", "ctrl a", "text=src/empty.rook", "enter", 5, "ctrl tab", 5, "ctrl tab", 5]):
+                  ["ctrl n", "ctrl a", "text=src/empty.rk", "enter", 5, "ctrl tab", 5, "ctrl tab", 5]):
         w.main.write_text(text)
         w.play("ctrl f", "text=cat", 3, *steps, "ctrl s", 5)
     # Another file with as many changes as this one.
-    (w.project / "src/other.rook").write_text("y\n")
+    (w.project / "src/other.rk").write_text("y\n")
     w.main.write_text(text)
-    w.play("ctrl p", "text=other.rook", "enter", 5, "ctrl tab", 5, "ctrl f", "text=cat", 5, "escape", "ctrl f", "ctrl tab", 5, "ctrl tab", 5)
+    w.play("ctrl p", "text=other.rk", "enter", 5, "ctrl tab", 5, "ctrl f", "text=cat", 5, "escape", "ctrl f", "ctrl tab", 5, "ctrl tab", 5)
     changed = threading.Timer(3, lambda: w.main.write_text("x\n"))
     w.main.write_text(text)
     changed.start()
@@ -445,8 +472,8 @@ def survives_empty_lists(w):
 
 def changes_files_beside_brackets(w):
     w.main.write_text("{\n}\n")
-    (w.project / "src/other.rook").write_text("\n\n\n")
-    w.play("ctrl p", "text=other.rook", "enter", 5, "ctrl tab", 5, "ctrl tab", 5, "ctrl tab", 5)
+    (w.project / "src/other.rk").write_text("\n\n\n")
+    w.play("ctrl p", "text=other.rk", "enter", 5, "ctrl tab", 5, "ctrl tab", 5, "ctrl tab", 5)
 
 
 PAGE = """<!-- The first menu -->
@@ -542,11 +569,11 @@ def changes_styles(w):
 def starts_pages(w):
     """From an empty page to a module of the program, with a class and its rule."""
     panels = repo.parent / "CastrelEngine/examples/panels"
-    (w.project / "rook.json").write_text(json.dumps({"name": "demo", "entry": "src/main.rook", "dependencies": {"panels": str(panels)}}))
+    (w.project / "rook.json").write_text(json.dumps({"name": "demo", "entry": "src/main.rk", "dependencies": {"panels": str(panels)}}))
     new, style = page(w, *click("mouse=929,355"), 3, "a", 3, "text=column", "enter", 5, *click("mouse=1545,214"), 4, "enter", 4, "text=bar", "enter", 6,
                       *click("mouse=1700,278"), 4, "down", "enter", 4, *click("mouse=1700,566"), "text=8", "enter", 4, *click("mouse=600,700"), 4, *click("mouse=1590,394"), 5, source="", style="")
     assert new == '<column spacing="6" width="100%" height="100%" items-x="stretch" class="bar"/>\n' and style == ".bar { padding: 8 }\n", (new, style)
-    assert (w.project / "src/menu.rook").read_text() == 'import panels as panels\n\n@generate panels.page("menu.ui", "menu.style")\n'
+    assert (w.project / "src/menu.rk").read_text() == 'import panels as panels\n\n@generate panels.page("menu.ui", "menu.style")\n'
 
 
 def joins_text_and_picture(w):
@@ -595,7 +622,7 @@ def looks_like_the_game(w):
 """
     style = "button { fill: #704020; radius: 6; border: 2 #ffcc88; shadow: 0 2 4 #00000080 }\n"
     panels = repo.parent / "CastrelEngine/examples/panels"
-    (w.project / "rook.json").write_text(json.dumps({"name": "demo", "entry": "src/main.rook", "dependencies": {"panels": str(panels)}}))
+    (w.project / "rook.json").write_text(json.dumps({"name": "demo", "entry": "src/main.rk", "dependencies": {"panels": str(panels)}}))
     w.main.write_text(GAME)
     shots = [w.data.parent / "game.png", w.data.parent / "canvas.png"]
     page(w, "0", 3, "g", 3, "mouse=1600,880", source=source, style=style, save=False, extra=["--screenshot", shots[1]], renderer="gl")
@@ -748,15 +775,15 @@ def completes_shaders(w):
 
 
 def runs_menus(w):
-    other = w.project / "src/other.rook"
+    other = w.project / "src/other.rk"
     other.write_text("a\n")
     # From the mouse, over a second title, and from the keyboard.
-    w.play(*menu(28, 53), "ctrl a", "text=src/by_mouse.rook", "enter", 5)
-    assert (w.project / "src/by_mouse.rook").exists()
+    w.play(*menu(28, 53), "ctrl a", "text=src/by_mouse.rk", "enter", 5)
+    assert (w.project / "src/by_mouse.rk").exists()
     w.play("mouse=68,18", "mouse=68,18 mouse1", 2, "mouse=30,18", 2, "mouse=60,81", "mouse=60,81 mouse1", 2, "ctrl a", "text=src/folder", "enter", 5)
     assert (w.project / "src/folder").is_dir()
-    w.play("alt", 2, "right", "left", "down", "enter", 2, "ctrl a", "text=src/by_key.rook", "enter", 5)
-    assert (w.project / "src/by_key.rook").exists()
+    w.play("alt", 2, "right", "left", "down", "enter", 2, "ctrl a", "text=src/by_key.rk", "enter", 5)
+    assert (w.project / "src/by_key.rk").exists()
     w.play("alt f", 2, "escape", "text=x", "ctrl s", frames=10)
     # Without a file to work on, the commands do nothing.
     before = w.main.read_text()
@@ -822,14 +849,14 @@ def returns_to_the_start(w):
 
 
 def sorts_tabs(w):
-    for name in ["b.rook", "c.rook"]:
+    for name in ["b.rk", "c.rk"]:
         (w.project / "src" / name).write_text("a\n")
         w.play("ctrl p", "text=" + name, "enter", 5)
     pull = [f"mouse={x},52 mouse1" for x in (300, 330, 420, 500, 560)]
     w.play("mouse=300,52", "HOLD", *pull, "mouse=560,52", 3)
     session = w.session()
     names = [Path(session[f"path_{i}"]).name for i in range(3)]
-    assert names == ["b.rook", "c.rook", "main.rook"] and session["current"] == 2, (names, session["current"])
+    assert names == ["b.rk", "c.rk", "main.rk"] and session["current"] == 2, (names, session["current"])
 
 
 def export(w, *steps, **options):
@@ -841,11 +868,11 @@ DUEL = 'import hero\nfn main() {\n    let one = hero.Hero()\n    let scale = 4\n
 
 
 def heroes(w):
-    (w.project / "src/hero.rook").write_text(HERO)
+    (w.project / "src/hero.rk").write_text(HERO)
     (w.project / "tests").mkdir()
-    (w.project / "tests/hero.rook").write_text('import src.hero\ntest "scales" { assert(hero.scale(2) == 4, "scale") }\n')
+    (w.project / "tests/hero.rk").write_text('import src.hero\ntest "scales" { assert(hero.scale(2) == 4, "scale") }\n')
     w.main.write_text(DUEL)
-    return lambda: {path.relative_to(w.project).as_posix(): path.read_text() for path in w.project.rglob("*.rook")}
+    return lambda: {path.relative_to(w.project).as_posix(): path.read_text() for path in w.project.rglob("*.rk")}
 
 
 def go(line, column=1):
@@ -861,9 +888,9 @@ def changes_names(w):
     # hero.scale in the call, not the local with the same name.
     w.play(40, *CALL, "f2", 60, "text=double", 5, "enter", 90)
     after = files()
-    assert after["src/main.rook"] == DUEL.replace("hero.scale", "hero.double"), after
-    assert after["src/hero.rook"] == HERO.replace("fn scale", "fn double") and "hero.double(2)" in after["tests/hero.rook"]
-    assert subprocess.run([rook, "test", w.project / "tests/hero.rook"], capture_output=True).returncode == 0
+    assert after["src/main.rk"] == DUEL.replace("hero.scale", "hero.double"), after
+    assert after["src/hero.rk"] == HERO.replace("fn scale", "fn double") and "hero.double(2)" in after["tests/hero.rk"]
+    assert subprocess.run([rook, "test", w.project / "tests/hero.rk"], capture_output=True).returncode == 0
     # One undo takes it back everywhere, and redo does it again.
     for path, text in before.items():
         (w.project / path).write_text(text)
@@ -879,7 +906,7 @@ def keeps_open_files_open(w):
     files = heroes(w)
     # The other file has text that is not saved. It gets the name, but nobody saves it.
     w.play(40, "ctrl p", "text=src/hero", 10, "enter", 20, "text=//%20mine", "enter", "ctrl tab", 40, *CALL, "f2", 60, "text=double", 5, "enter", 90)
-    assert files()["src/hero.rook"] == HERO and "hero.double(2)" in files()["tests/hero.rook"]
+    assert files()["src/hero.rk"] == HERO and "hero.double(2)" in files()["tests/hero.rk"]
     session = w.session()
     drafts = [session[key] for key in session if key.startswith("text_")]
     assert drafts == ["// mine\n" + HERO.replace("fn scale", "fn double")], drafts
@@ -900,7 +927,7 @@ def lists_uses(w):
     # The third place of the function is in the tests.
     w.play(40, *CALL, "shift f12", 90, "mouse=400,826", "mouse=400,826 mouse1", 20)
     session = w.session()
-    assert session["path_1"].endswith("tests/hero.rook") and (session["line_1"], session["column_1"]) == (1, 28), session
+    assert session["path_1"].endswith("tests/hero.rk") and (session["line_1"], session["column_1"]) == (1, 28), session
 
 
 def exports_for_linux(w):
@@ -1082,7 +1109,7 @@ def run(test):
             return f"{test.__name__}:{error.__traceback__.tb_next.tb_lineno}: {error!r}"[:600]
 
 
-tests = [shows_where_time_goes, changes_names, keeps_open_files_open, refuses_names, lists_uses, exports_for_linux, keeps_the_last_export, saves_before_exports, stops_exports, names_missing_tools, exports_for_the_web, exports_for_android, makes_keys, signs_releases, fits_low_windows, runs_menus, closes_the_side, changes_sizes_without_selecting, changes_the_game_without_selecting, keeps_room_for_files, returns_to_the_start, sorts_tabs, returns_to_games, shows_games_in_a_tab, shows_games_beside_the_files, survives_broken_games, looks_like_the_game, keeps_pages, changes_one_attribute, moves_elements, adds_elements, changes_styles, starts_pages, joins_text_and_picture, keeps_unsaved_pages, opens_broken_pages, changes_files_beside_brackets, survives_empty_lists, changes_found_text, keeps_the_palette_open, edits_lines, erases_where_the_cursor_is, switches_files, goes_back, finds_again, saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
+tests = [legacy_sources, prefers_rk, project_entry, shows_where_time_goes, changes_names, keeps_open_files_open, refuses_names, lists_uses, exports_for_linux, keeps_the_last_export, saves_before_exports, stops_exports, names_missing_tools, exports_for_the_web, exports_for_android, makes_keys, signs_releases, fits_low_windows, runs_menus, closes_the_side, changes_sizes_without_selecting, changes_the_game_without_selecting, keeps_room_for_files, returns_to_the_start, sorts_tabs, returns_to_games, shows_games_in_a_tab, shows_games_beside_the_files, survives_broken_games, looks_like_the_game, keeps_pages, changes_one_attribute, moves_elements, adds_elements, changes_styles, starts_pages, joins_text_and_picture, keeps_unsaved_pages, opens_broken_pages, changes_files_beside_brackets, survives_empty_lists, changes_found_text, keeps_the_palette_open, edits_lines, erases_where_the_cursor_is, switches_files, goes_back, finds_again, saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
          pauses_programs, debugs_new_code, stops_programs, completes, completes_locals, completes_broken_files, completes_imports, completes_overrides, completes_loosely, completes_with_the_mouse, marks_shaders, marks_tables, marks_pages, copies_from_broken_pages, finds_templates, completes_shaders, formats, jumps, paints, fills_and_undoes, places_things, moves_and_edits_things, types_fast, makes_levels, switches_to_text, keeps_unsaved_levels]
 wanted = sys.argv[2:]
 with concurrent.futures.ThreadPoolExecutor(4) as pool:

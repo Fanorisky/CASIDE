@@ -1,7 +1,7 @@
 {
   "name": "caside",
   "version": "0.1.0",
-  "entry": "src/main.rook",
+  "entry": "src/main.rk",
   "dependencies": { "panels": "../CastrelEngine/examples/panels" },
   "platforms": {
     "android": { "label": "CASIDE" }

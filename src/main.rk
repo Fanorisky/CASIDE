@@ -397,8 +397,8 @@ class Shell extends App {
             if strings.trim(name) == "" || disk.exists(folder) { this.say("${folder} already exists", true); return }
             if system.mobile() {
                 _ = fs.createDirs(path.join(folder, "src"))
-                _ = fs.writeText(path.join(folder, "rook.json"), "{\n  \"name\": \"${strings.trim(name)}\",\n  \"version\": \"0.1.0\",\n  \"entry\": \"src/main.rook\"\n}\n")
-                _ = fs.writeText(path.join(folder, "src/main.rook"), STARTER)
+                _ = fs.writeText(path.join(folder, "rook.json"), "{\n  \"name\": \"${strings.trim(name)}\",\n  \"version\": \"0.1.0\",\n  \"entry\": \"src/main.rk\"\n}\n")
+                _ = fs.writeText(path.join(folder, "src/main.rk"), STARTER)
                 this.openProject(folder)
                 return
             }
@@ -698,7 +698,7 @@ class Shell extends App {
     // Changes in the project
     private fn make(folder: String, isFolder: Bool) {
         this.ask.askText(match isFolder { true => "New folder", false => "New file" }, "in ${disk.inside(folder, path.parent(this.project))}",
-            match isFolder { true => "", false => "name.rook" }, [parts.Choice("Create", fn(name: String) {
+            match isFolder { true => "", false => "name.rk" }, [parts.Choice("Create", fn(name: String) {
                 let file = path.join(folder, strings.trim(name))
                 if strings.trim(name) == "" || disk.exists(file) { this.say("${path.name(file)} already exists", true); return }
                 if isFolder { match fs.createDirs(file) { Ok(_) => {}, Err(message) => { this.say(message, true); return } } }
@@ -772,7 +772,7 @@ class Shell extends App {
     private fn tell() {
         this.stale = false
         for sheet in this.sheets {
-            if !strings.endsWith(sheet.path, ".rook") || sheet.told == sheet.document.version { continue }
+            if !disk.isSource(sheet.path) || sheet.told == sheet.document.version { continue }
             sheet.told = sheet.document.version
             this.service.update(sheet.path, sheet.document.text())
         }
@@ -876,7 +876,7 @@ class Shell extends App {
             let last = match at.column { 0 => "", _ => substring(sheet.document.line(at.line), at.column - 1, 1) }
             if last == "(" || last == "," || this.area.calls() { this.askCall() }
             let own = checks.isShader(sheet.path) || checks.isPage(sheet.path) || checks.isStyle(sheet.path)
-            if !own && (!strings.endsWith(sheet.path, ".rook") || this.service.state != "ready") { return }
+            if !own && (!disk.isSource(sheet.path) || this.service.state != "ready") { return }
             let document = sheet.document
             let caret = document.caret
             let start = document.wordStart()
@@ -894,7 +894,7 @@ class Shell extends App {
     }
     private fn complete(asked: Bool = false) {
         for sheet in this.here() {
-            if strings.endsWith(sheet.path, ".rook") && this.service.state != "ready" {
+            if disk.isSource(sheet.path) && this.service.state != "ready" {
                 if asked { this.say(match this.service.state { "missing" => "Rook was not found", _ => "Rook is still starting" }) }
                 return
             }
@@ -902,7 +902,7 @@ class Shell extends App {
             let start = document.wordStart()
             this.knownPlace = start
             this.known = []
-            if !strings.endsWith(sheet.path, ".rook") { this.asks += 1; this.known = this.namesAt(sheet, start.line, start.column); this.offer(asked); return }
+            if !disk.isSource(sheet.path) { this.asks += 1; this.known = this.namesAt(sheet, start.line, start.column); this.offer(asked); return }
             this.tell()
             this.asks += 1
             let number = this.asks
@@ -951,7 +951,7 @@ class Shell extends App {
     }
     private fn jump(place: code.Place) {
         for sheet in this.here() {
-            if !strings.endsWith(sheet.path, ".rook") {
+            if !disk.isSource(sheet.path) {
                 if !checks.isShader(sheet.path) { return }
                 let spots = hints.define(sheet.document.text(), sheet.path, place.line, place.column, fn(file: String) -> String { return this.textOf(file) })
                 if spots.length == 0 { this.say("Nothing is known about this name") }
@@ -969,7 +969,7 @@ class Shell extends App {
     private fn asker() -> [parts.Sheet] {
         for sheet in this.here() {
             if !this.area.visible { return [] }
-            if !strings.endsWith(sheet.path, ".rook") { this.say("This works for names in Rook files"); return [] }
+            if !disk.isSource(sheet.path) { this.say("This works for names in Rook files"); return [] }
             if this.service.state != "ready" { this.say(match this.service.state { "missing" => "Rook was not found", _ => "Rook is still starting" }); return [] }
             this.tell()
             return [sheet]
@@ -1145,7 +1145,7 @@ class Shell extends App {
     // Shows the parameters of the call around the cursor.
     private fn askCall() {
         for sheet in this.here() {
-            if !strings.endsWith(sheet.path, ".rook") || this.service.state != "ready" { return }
+            if !disk.isSource(sheet.path) || this.service.state != "ready" { return }
             this.tell()
             let document = sheet.document
             let caret = document.caret
@@ -1180,7 +1180,7 @@ class Shell extends App {
         if before > 0.2 || this.resting <= 0.2 { return }
         for sheet in this.here() {
             let caret = sheet.document.caret
-            if !strings.endsWith(sheet.path, ".rook") || this.service.state != "ready" || this.wordAt(sheet.document, caret) == "" { this.area.uses = []; return }
+            if !disk.isSource(sheet.path) || this.service.state != "ready" || this.wordAt(sheet.document, caret) == "" { this.area.uses = []; return }
             this.service.highlights(sheet.path, caret.line, caret.column, fn(spans: [service.Span]) {
                 if this.watched != place { return }
                 this.area.uses = []
@@ -1190,7 +1190,7 @@ class Shell extends App {
     }
     private fn format() {
         for sheet in this.here() {
-            if !strings.endsWith(sheet.path, ".rook") { this.say("Only Rook files can be formatted"); return }
+            if !disk.isSource(sheet.path) { this.say("Only Rook files can be formatted"); return }
             this.tell()
             let document = sheet.document
             this.service.format(sheet.path, fn(texts: [String]) {
@@ -1274,7 +1274,7 @@ class Shell extends App {
     private fn hold() { if this.session.paused { this.step("c") } else { this.session.pause() } }
     private fn toggleStop(line: Int) {
         for sheet in this.here() {
-            if !strings.endsWith(sheet.path, ".rook") { this.say("Programs only stop in Rook files"); return }
+            if !disk.isSource(sheet.path) { this.say("Programs only stop in Rook files"); return }
             this.settle(sheet)
             let before = this.session.stops.get(sheet.path) ?? []
             let after = collections.filter(before, fn(stop: debug.Stop) -> Bool { return stop.line != line })
@@ -1777,8 +1777,8 @@ class Shell extends App {
         }
         data.close()
         if this.sheets.length == 0 {
-            let main = path.join(this.project, "src/main.rook")
-            if disk.exists(main) { this.open(main) }
+            let main = disk.entry(this.project)
+            if main != "" { this.open(main) }
             return
         }
         this.show(current)
@@ -1996,7 +1996,7 @@ class Shell extends App {
         this.area.asked.connect(fn(place: code.Place) {
             for sheet in this.here() {
                 if checks.isShader(sheet.path) { this.area.tip = hints.explain(sheet.document.text(), sheet.path, place.line, place.column, fn(file: String) -> String { return this.textOf(file) }) }
-                if !strings.endsWith(sheet.path, ".rook") { continue }
+                if !disk.isSource(sheet.path) { continue }
                 this.tell()
                 var valued = false
                 if this.session.paused {

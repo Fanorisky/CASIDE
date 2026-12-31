@@ -3,6 +3,7 @@ namespace disk
 import core
 import env
 import fs
+import json
 import path
 import strings
 import time
@@ -14,6 +15,31 @@ fn exists(file: String) -> Bool { return match fs.exists(file) { Ok(value) => va
 fn read(file: String) -> String { return match fs.readText(file) { Ok(text) => text, Err(_) => "" } }
 // When the file changed last, or -1 if it is gone.
 fn changed(file: String) -> Int { return match fs.info(file) { Ok(info) => info.modified, Err(_) => -1 } }
+
+fn isSource(file: String) -> Bool {
+    return strings.endsWith(file, ".rk") || strings.endsWith(file, ".rook")
+}
+
+// An explicit entry wins, including when both extensions exist.
+fn entry(folder: String) -> String {
+    let manifest = match json.parse(read(path.join(folder, "rook.json"))) { Ok(value) => value, Err(_) => json.Value.Null }
+    match manifest {
+        Object(fields) => {
+            let name = match fields.get("entry") ?? json.Value.Null { Text(text) => text, _ => "" }
+            if isSource(name) && !strings.startsWith(name, "/") && !strings.contains(name, ":") &&
+               !strings.contains(name, "\\") && !strings.contains("/" + name, "/../") {
+                let file = path.join(folder, name)
+                if exists(file) && !isFolder(file) { return file }
+            }
+        }
+        _ => {}
+    }
+    for name in ["src/main.rk", "src/main.rook", "main.rk", "main.rook"] {
+        let file = path.join(folder, name)
+        if exists(file) && !isFolder(file) { return file }
+    }
+    return ""
+}
 
 // Writes beside the file first, so that a full disk or a crash keeps the old content.
 fn store(file: String, text: String) -> core.Result<Int, String> {
@@ -81,7 +107,7 @@ class Match {
     var text: String
 }
 private const MOST = 1000
-private const TEXTS = ".rook .rksl .glsl .json .md .txt .ui .style .cdb .csv .xml .html .css .js .ts .toml .yml .yaml .sh .py .c .h .cpp .hpp .cmake .ini .cfg"
+private const TEXTS = ".rk .rook .rksl .glsl .json .md .txt .ui .style .cdb .csv .xml .html .css .js .ts .toml .yml .yaml .sh .py .c .h .cpp .hpp .cmake .ini .cfg"
 
 // Looks for a text in the files of a project, a few milliseconds at a time.
 class Search {

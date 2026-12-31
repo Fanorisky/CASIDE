@@ -1,6 +1,7 @@
 namespace parts
 // The controls of the window. They are flat and only show a background where something happens.
 import collections
+import disk
 import game
 import game.events as events
 import game.graphics as gfx
@@ -130,7 +131,7 @@ class Sheet {
 struct Picture { var icon: String; var color: Int }
 fn picture(name: String, c: look.Palette) -> Picture {
     let lower = strings.lower(name)
-    if strings.endsWith(lower, ".rook") { return Picture("code", c.accent) }
+    if disk.isSource(lower) { return Picture("code", c.accent) }
     if strings.endsWith(lower, ".rksl") || strings.endsWith(lower, ".glsl") { return Picture("shader", c.picture) }
     if strings.endsWith(lower, ".json") || strings.endsWith(lower, ".cdb") { return Picture("braces", c.data) }
     if strings.endsWith(lower, ".tmj") { return Picture("level", c.good) }

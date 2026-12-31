@@ -464,7 +464,7 @@ private fn clean(line: String) -> String {
     return result
 }
 
-// Where a message such as "src/main.rook:12:5: error: ..." points to.
+// Where a message such as "src/main.rk:12:5: error: ..." points to.
 fn spotOf(line: String) -> [Spot] {
     let parts = strings.split(line, ":")
     for i in 1..parts.length - 1 {
@@ -486,7 +486,7 @@ test "places and names of files" {
     assert(units("a😀b", 2) == 3 && columns("a😀b", 3) == 2 && units("abc", 2) == 2, "wide characters")
     assert(uriOf("/tmp/a b/é.rook") == "file:///tmp/a%20b/%C3%A9.rook" && fileOf("file:///tmp/a%20b/%C3%A9.rook") == "/tmp/a b/é.rook", "uri")
     assert(fileOf("file:///C:/game/a.rook") == "C:/game/a.rook" && uriOf("C:/game/a.rook") == "file:///C%3A/game/a.rook", "drive")
-    let spot = spotOf("/tmp/src/main.rook:12:5: error: no")[0]
-    assert(spot.file == "/tmp/src/main.rook" && spot.line == 11 && spot.column == 4, "error")
+    let spot = spotOf("/tmp/src/main.rk:12:5: error: no")[0]
+    assert(spot.file == "/tmp/src/main.rk" && spot.line == 11 && spot.column == 4, "error")
     assert(spotOf("  at main (/tmp/a.rook:3:7)")[0].file == "/tmp/a.rook" && spotOf("at 12:30 it was fine").length == 0, "trace")
 }
