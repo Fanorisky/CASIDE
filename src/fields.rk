@@ -425,13 +425,13 @@ class Panel extends parts.Part {
         let over = this.over(area) && mouseY() > this.y + this.head
         if row.kind == TITLE {
             if index > 0 { look.fill(area.x, y + 5, area.w, 1, c.line) }
-            look.icon(match row.open { true => "down", false => "right" }, this.x + 8, y + 14, 12, match over { true => c.text, false => c.faint })
+            this.look.icon(match row.open { true => "down", false => "right" }, this.x + 8, y + 14, 12, match over { true => c.text, false => c.faint })
             this.look.note(row.label, this.x + 24, y + 8, row.tall - 10, match over { true => c.text, false => c.muted })
         } else if row.kind == WORDS { this.look.note(this.look.cutNote(row.label, this.width - 28 - row.indent), this.x + 14 + row.indent, y, row.tall, match row.tone >= 0 { true => row.tone, false => c.faint }) }
         else if row.kind == LINK {
             if over { gfx.roundedRect(this.x + 8, y + 1, this.width - 20, row.tall - 2, 4, gfx.Color(c.hover)) }
             var left = this.x + 14 + row.indent
-            if row.note != "" { look.icon(row.note, left, floor(y + (row.tall - 14) / 2), 14, match over { true => c.text, false => c.muted }); left += 21 }
+            if row.note != "" { this.look.icon(row.note, left, floor(y + (row.tall - 14) / 2), 14, match over { true => c.text, false => c.muted }); left += 21 }
             this.look.write(this.look.cut(row.label, this.x + this.width - left - 16), left, y, row.tall, match over { true => c.text, false => c.muted })
         } else if row.kind == CHIPS {
             let boxes = this.flow(row, this.width - 28)
@@ -440,7 +440,7 @@ class Panel extends parts.Part {
                 let near = this.over(box)
                 gfx.roundedRect(box.x, box.y, box.w, box.h, 4, gfx.Color(match near { true => c.press, false => c.chosen }))
                 this.look.note(row.chips[i].name, box.x + 8, box.y, box.h, c.text)
-                look.icon(match row.chips[i].icon { "" => "close", _ => row.chips[i].icon }, box.x + box.w - 17, box.y + 5, 12, match near { true => c.text, false => c.faint })
+                this.look.icon(match row.chips[i].icon { "" => "close", _ => row.chips[i].icon }, box.x + box.w - 17, box.y + 5, 12, match near { true => c.text, false => c.faint })
             }
         } else if row.kind == OWN { let paint = row.paint; paint(area) }
         else {
@@ -455,7 +455,7 @@ class Panel extends parts.Part {
             let box = this.endBox(row, y)
             let near = this.over(box)
             if near { gfx.roundedRect(box.x, box.y, box.w, box.h, 4, gfx.Color(c.press)) }
-            if near || row.kind == TITLE || over { look.icon(row.icon, box.x + 5, box.y + 5, 14, match near { true => c.text, false => c.muted }) }
+            if near || row.kind == TITLE || over { this.look.icon(row.icon, box.x + 5, box.y + 5, 14, match near { true => c.text, false => c.muted }) }
         }
     }
     private fn paintCell(row: Row, cell: Cell, box: Box, active: Bool) {
@@ -466,7 +466,7 @@ class Panel extends parts.Part {
             let ink = match on { true => match cell.value { "" => c.strong, _ => c.accent }, false => c.page }
             gfx.roundedRect(box.x, box.y + 4, 16, 16, 4, gfx.Color(ink))
             gfx.outline(box.x, box.y + 4, 16, 16, 1, gfx.Color(match on { true => ink, false => match near { true => c.faint, false => c.strong } }), 4)
-            if on { look.icon("check", box.x + 1, box.y + 5, 14, c.frame) }
+            if on { this.look.icon("check", box.x + 1, box.y + 5, 14, c.frame) }
             return
         }
         if cell.kind == ICONS {
@@ -480,7 +480,7 @@ class Panel extends parts.Part {
                 let faint = cell.value == "" && option.value == cell.ghost
                 if lit || faint { gfx.roundedRect(own.x + 2, own.y + 2, own.w - 4, own.h - 4, 4, gfx.Color(c.press)) }
                 let ink = match lit { true => c.accent, false => match this.over(own) { true => c.text, false => match faint { true => c.muted, false => c.faint } } }
-                if option.icon != "" { look.icon(option.icon, floor(own.x + (own.w - 14) / 2), own.y + 5, 14, ink) }
+                if option.icon != "" { this.look.icon(option.icon, floor(own.x + (own.w - 14) / 2), own.y + 5, 14, ink) }
                 else { this.look.note(option.name, floor(own.x + (own.w - this.look.noteWidth(option.name)) / 2), own.y, own.h, ink) }
             }
             return
@@ -493,11 +493,11 @@ class Panel extends parts.Part {
             let shown = match cell.tint { "" => match cell.value { "" => cell.ghost, _ => cell.value }, _ => cell.tint }
             swatch(Box(box.x + 5, box.y + 5, 14, 14), shown, c)
         } else if cell.mark != "" {
-            if cell.mark.length > 2 { look.icon(cell.mark, box.x + 4, box.y + 6, 12, c.faint) } else { this.look.note(cell.mark, box.x + 7, box.y, box.h, c.faint) }
+            if cell.mark.length > 2 { this.look.icon(cell.mark, box.x + 4, box.y + 6, 12, c.faint) } else { this.look.note(cell.mark, box.x + 7, box.y, box.h, c.faint) }
         }
         if active { return }
         var room = text.w - 4
-        if cell.kind == CHOICE { room -= 14; look.icon("down", box.x + box.w - 17, box.y + 6, 12, c.muted) }
+        if cell.kind == CHOICE { room -= 14; this.look.icon("down", box.x + box.w - 17, box.y + 6, 12, c.muted) }
         var shown = match cell.value { "" => cell.ghost, _ => cell.value }
         for option in cell.options { if cell.kind == CHOICE && option.value == shown { shown = option.name } }
         let ink = match row.struck { true => c.faint, false => match cell.value { "" => c.faint, _ => c.text } }

@@ -250,7 +250,7 @@ class Values extends parts.Rows {
         let x = box.x + 10 + depth * 16
         for level in 0..depth { look.fill(box.x + 17 + level * 16, box.y, 1, box.h, c.line) }
         if this.rests[index] { this.look.write("${value.total - value.inside.length} more…", x + 18, box.y, box.h, c.accent); return }
-        if value.id != 0 { look.icon(match value.open { true => "down", false => "right" }, x, floor(box.y + (box.h - 14) / 2), 14, c.muted) }
+        if value.id != 0 { this.look.icon(match value.open { true => "down", false => "right" }, x, floor(box.y + (box.h - 14) / 2), 14, c.muted) }
         let font = this.look.mono[0]
         let top = floor(box.y + (box.h - font.height("M", 0)) / 2 + 0.5)
         font.draw(value.name, x + 18, top, gfx.Color(c.code[5]))

@@ -658,7 +658,7 @@ class Canvas extends parts.Part {
                 let box = this.trouble()
                 gfx.roundedRect(box.x, box.y, box.w, box.h, 6, gfx.Color(c.raised))
                 gfx.outline(box.x, box.y, box.w, box.h, 1, gfx.Color(c.error), 6)
-                look.icon("error", box.x + 10, box.y + 8, 14, c.error)
+                this.look.icon("error", box.x + 10, box.y + 8, 14, c.error)
                 this.look.write(this.look.cut(b.problem, box.w - 160), box.x + 32, box.y, box.h, c.text)
                 this.look.note("Show the line", box.x + box.w - 12 - this.look.noteWidth("Show the line"), box.y, box.h, c.accent)
             }
@@ -675,10 +675,10 @@ class Canvas extends parts.Part {
             if over || item.lit { gfx.roundedRect(item.box.x, item.box.y, item.box.w, item.box.h, 4, gfx.Color(match over { true => c.press, false => c.chosen })) }
             let ink = match item.on { false => c.strong, true => match item.lit { true => c.accent, false => match over { true => c.text, false => c.muted } } }
             var x = item.box.x + 6
-            if item.icon != "" { look.icon(item.icon, x, item.box.y + 6, 14, ink); x += 21 } else { x += 3 }
+            if item.icon != "" { this.look.icon(item.icon, x, item.box.y + 6, 14, ink); x += 21 } else { x += 3 }
             if item.label != "" {
                 this.look.write(item.label, x, item.box.y, item.box.h, match item.on { true => c.text, false => c.faint })
-                if item.menu { look.icon("down", item.box.x + item.box.w - 17, item.box.y + 8, 11, c.faint) }
+                if item.menu { this.look.icon("down", item.box.x + item.box.w - 17, item.box.y + 8, 11, c.faint) }
             }
         }
     }
@@ -765,7 +765,7 @@ class Canvas extends parts.Part {
         let c = this.look.colors
         let wide = this.look.noteWidth(text) + 12 + match icon { "" => 0.0, _ => 16.0 }
         gfx.roundedRect(floor(x), floor(y), wide, 18, 4, gfx.Color(color))
-        if icon != "" { look.icon(icon, floor(x) + 5, floor(y) + 3, 12, c.frame) }
+        if icon != "" { this.look.icon(icon, floor(x) + 5, floor(y) + 3, 12, c.frame) }
         this.look.note(text, floor(x) + 6 + match icon { "" => 0.0, _ => 16.0 }, floor(y), 18, c.frame)
     }
     private fn overlay(b: book.Book) {

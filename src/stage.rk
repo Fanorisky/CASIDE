@@ -551,7 +551,7 @@ class Stage extends parts.Part {
             let lit = desk.tool == button.tool || button.tool == "grid" && desk.grid || button.tool == "snap" && desk.snap
             let over = this.over(box)
             if lit { gfx.roundedRect(box.x, box.y, box.w, box.h, 4, gfx.Color(c.chosen)) } else if over { gfx.roundedRect(box.x, box.y, box.w, box.h, 4, gfx.Color(c.hover)) }
-            look.icon(button.icon, box.x + 5, box.y + 5, 16, match lit { true => c.accent, false => c.muted })
+            this.look.icon(button.icon, box.x + 5, box.y + 5, 16, match lit { true => c.accent, false => c.muted })
             if over { hint.push(button) }
         }
         let box = this.textBox()

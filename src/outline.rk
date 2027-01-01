@@ -232,7 +232,7 @@ class Outline extends parts.Part {
         this.look.note("Add", this.x + 14, middle + 3, 28, c.muted)
         gfx.roundedRect(this.x + 8, middle + 32, this.width - 16, 24, 5, gfx.Color(c.page))
         gfx.outline(this.x + 8, middle + 32, this.width - 16, 24, 1, gfx.Color(match this.field.focused { true => c.mark, false => c.line }), 5)
-        look.icon("search", this.x + 14, middle + 38, 12, c.faint)
+        this.look.icon("search", this.x + 14, middle + 38, 12, c.faint)
         if this.field.value == "" { this.look.write("Search", this.x + 36, middle + 32, 24, c.faint) }
         gfx.push()
         gfx.clip(this.x, this.shelfTop(), this.width, max(0, this.y + this.height - this.shelfTop()))
@@ -244,7 +244,7 @@ class Outline extends parts.Part {
             let kind = item.2[0]
             let over = this.over(box) && mouseY() >= this.shelfTop()
             gfx.roundedRect(box.x, box.y, box.w, box.h, 5, gfx.Color(match over { true => c.press, false => c.hover }))
-            look.icon(canvas.iconOf(tagOf(kind.source)), box.x + 8, box.y + 7, 13, match over { true => c.accent, false => c.muted })
+            this.look.icon(canvas.iconOf(tagOf(kind.source)), box.x + 8, box.y + 7, 13, match over { true => c.accent, false => c.muted })
             this.look.write(this.look.cut(kind.name, box.w - 32), box.x + 28, box.y, box.h, c.text)
         }
         if !any { this.look.write("Nothing found", this.x + 14, this.shelfTop() + 4, 24, c.faint) }
@@ -266,8 +266,8 @@ class Outline extends parts.Part {
             else if b.over == line.key { look.fill(this.x, y, this.width, row, c.hover) }
             for level in 0..line.depth { look.fill(this.x + 14 + level * 14, y, 1, row, c.line) }
             let x = this.x + 8 + line.depth * 14
-            if line.above { look.icon(match collections.contains(this.closed, line.key) { true => "right", false => "down" }, x, y + 6, 12, c.faint) }
-            look.icon(canvas.iconOf(line.e.tag), x + 16, y + 6, 13, match chosen { true => c.accent, false => c.muted })
+            if line.above { this.look.icon(match collections.contains(this.closed, line.key) { true => "right", false => "down" }, x, y + 6, 12, c.faint) }
+            this.look.icon(canvas.iconOf(line.e.tag), x + 16, y + 6, 13, match chosen { true => c.accent, false => c.muted })
             let label = labelOf(b, line.e)
             var at = x + 35
             this.look.write(line.e.tag, at, y, row, match chosen { true => c.text, false => c.text })

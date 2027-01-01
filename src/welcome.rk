@@ -76,7 +76,7 @@ class Welcome extends parts.Part {
             let box = this.actionOf(i)
             let lit = this.over(box)
             if lit { gfx.roundedRect(box.x - 8, box.y, box.w + 8, box.h, 4, gfx.Color(c.hover)) }
-            look.icon(this.actions[i].icon, box.x, floor(box.y + (box.h - 16) / 2), 16, c.accent)
+            this.look.icon(this.actions[i].icon, box.x, floor(box.y + (box.h - 16) / 2), 16, c.accent)
             this.look.write(this.actions[i].name, box.x + 26, box.y, box.h, c.text)
             this.look.note(this.actions[i].keys, box.x + box.w - 8 - this.look.noteWidth(this.actions[i].keys), box.y, box.h, c.faint)
             if this.focused && this.current == i { this.ring(Box(box.x - 8, box.y, box.w + 8, box.h)) }
@@ -96,7 +96,7 @@ class Welcome extends parts.Part {
             if lit || this.look.touch {
                 let cross = this.crossOf(box)
                 if this.over(cross) { gfx.roundedRect(cross.x, cross.y, cross.w, cross.h, 4, gfx.Color(c.press)) }
-                look.icon("close", cross.x + 5, cross.y + 5, 14, c.muted)
+                this.look.icon("close", cross.x + 5, cross.y + 5, 14, c.muted)
             }
             if this.focused && this.current == this.actions.length + i { this.ring(Box(box.x - 8, box.y, box.w + 8, box.h)) }
         }

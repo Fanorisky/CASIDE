@@ -426,8 +426,8 @@ class Inspector extends parts.Part {
             this.look.note(row.label, this.x + 14, y + 4, row.tall - 4, c.muted)
         } else if row.kind == LAYER {
             if row.index == desk.layer { look.fill(area.x, y, area.w, row.tall, c.chosen) } else if over { look.fill(area.x, y, area.w, row.tall, c.hover) }
-            look.icon(match row.on { true => "eye", false => "eye off" }, this.x + 12, y + 5, 16, match row.on { true => c.muted, false => c.faint })
-            look.icon(row.mark, this.x + 38, y + 6, 14, c.faint)
+            this.look.icon(match row.on { true => "eye", false => "eye off" }, this.x + 12, y + 5, 16, match row.on { true => c.muted, false => c.faint })
+            this.look.icon(row.mark, this.x + 38, y + 6, 14, c.faint)
             this.look.write(this.look.cut(row.label, this.width - 100), this.x + 60, y, row.tall, match row.on { true => c.text, false => c.faint })
         } else if row.kind == WORDS { this.look.note(cutNote(this.look, row.label, this.width - 28), this.x + 14, y, row.tall, c.faint) }
         else if row.kind == LINK {
@@ -440,7 +440,7 @@ class Inspector extends parts.Part {
             if row.kind == CHECK {
                 gfx.roundedRect(box.x, y + 5, 16, 16, 3, gfx.Color(match row.on { true => c.accent, false => c.page }))
                 gfx.outline(box.x, y + 5, 16, 16, 1, gfx.Color(match row.on { true => c.accent, false => c.strong }), 3)
-                if row.on { look.icon("check", box.x + 1, y + 6, 14, c.frame) }
+                if row.on { this.look.icon("check", box.x + 1, y + 6, 14, c.frame) }
             } else {
                 gfx.roundedRect(box.x, box.y, box.w, box.h, 4, gfx.Color(c.page))
                 let active = this.editing == index
@@ -458,7 +458,7 @@ class Inspector extends parts.Part {
             let box = this.endBox(row, y)
             let near = this.over(box)
             if near { gfx.roundedRect(box.x, box.y, box.w, box.h, 4, gfx.Color(c.press)) }
-            if near || row.kind == TITLE || over { look.icon(row.icon, box.x + 5, box.y + 5, 14, match near { true => c.text, false => c.muted }) }
+            if near || row.kind == TITLE || over { this.look.icon(row.icon, box.x + 5, box.y + 5, 14, match near { true => c.text, false => c.muted }) }
         }
     }
     private fn paintTiles(desk: stage.Desk, y: Float) {

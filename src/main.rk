@@ -2419,10 +2419,10 @@ class Shell extends App {
             var warnings = 0
             for note in this.notes.notes { if note.kind == parts.ERROR { errors += 1 } else { warnings += 1 } }
             this.zone(Box(at - 6, y + 1, 84, 23), fn() { if this.pages.visible && this.pages.selected == 0 { this.togglePanel() } else { this.page(0) } })
-            look.icon("error", at, y + 5, 14, match errors > 0 { true => c.error, false => c.faint })
+            this.look.icon("error", at, y + 5, 14, match errors > 0 { true => c.error, false => c.faint })
             this.look.note("${errors}", at + 19, y, 25, c.muted)
             at += 40
-            look.icon("warning", at, y + 5, 14, match warnings > 0 { true => c.warning, false => c.faint })
+            this.look.icon("warning", at, y + 5, 14, match warnings > 0 { true => c.warning, false => c.faint })
             this.look.note("${warnings}", at + 19, y, 25, c.muted)
             at += 48
         }
@@ -2461,7 +2461,8 @@ class Shell extends App {
     }
 
     override fn drawUI() {
-        if !this.sampling { gfx.smoothUI(true) }
+        this.look.smooth = !this.sampling
+        gfx.smoothUI(this.look.smooth)
         this.area.found = match this.bar.visible && this.sheets.length > 0 { true => this.bar.current(), false => [] }
         this.area.foundLength = this.bar.words.value.length
         let c = this.look.colors

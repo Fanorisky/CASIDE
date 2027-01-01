@@ -2,6 +2,8 @@ namespace look
 import game
 import game.graphics as gfx
 import game.text as fonts
+import math
+import collections
 import strings
 
 // The colors of the interface, from the frame up to what lies above everything.
@@ -49,11 +51,43 @@ class Look {
     var mono: [fonts.Font] = []
     // Whether fingers use it: rows and buttons get larger.
     var touch: Bool = false
+    // Whether boxes get smooth corners too. The page designer draws them like the game does.
+    var smooth: Bool = true
     // The lines that change sizes. What lies below them does not get their clicks.
     var grips: [fn(Float, Float) -> Bool] = []
 
     fn gripped(x: Float, y: Float) -> Bool { for grip in this.grips { if grip(x, y) { return true } } return false }
 
+    private var icons: collections.Map<String, [Shape]> = collections.Map<String, [Shape]>()
+    fn icon(name: String, x: Float, y: Float, size: Float, color: Int) {
+        let density = gfx.sharpness()
+        let unit = size * density / 16
+        let grid = Grid(unit, max(1, floor(1.25 * unit + 0.4)))
+        let key = "${name} ${unit}"
+        var shapes: [Shape] = []
+        match this.icons.get(key) {
+            Some(known) => { shapes = known },
+            None => {
+                let parts: [fn(Grid) -> Shape] = []
+                draft(name, parts)
+                for part in parts { shapes.push(part(grid)) }
+                this.icons.set(key, shapes)
+            }
+        }
+        let place = fn(value: Float) -> Float {
+            let middle = (value + size / 2) * density
+            if grid.odd() { return (floor(middle) + 0.5) / density }
+            return floor(middle + 0.5) / density
+        }
+        gfx.smoothUI(true)
+        gfx.transform(place(x), place(y), 0, 1 / density, 1 / density)
+        let ink = gfx.Color(color)
+        for shape in shapes {
+            if shape.thickness == 0 { shape.path.fill(ink) } else { shape.path.stroke(shape.thickness, ink) }
+        }
+        gfx.pop()
+        gfx.smoothUI(this.smooth)
+    }
     fn row() -> Float { return match this.touch { true => 36.0, false => 24.0 } }
     fn write(value: String, x: Float, y: Float, height: Float, color: Int) { put(this.plain[0], value, x, y, height, color) }
     fn note(value: String, x: Float, y: Float, height: Float, color: Int) { put(this.small[0], value, x, y, height, color) }
@@ -112,95 +146,208 @@ fn edge(x: Float, y: Float, w: Float, h: Float, line: Float, color: gfx.Color) {
     gfx.rectangle(x + w, y + line, line, max(0, h - line), color)
 }
 
+// A part of an icon around its middle, in pixels of the screen. Without a thickness it is filled.
+private class Shape {
+    var path: gfx.Path
+    var thickness: Float
+}
+// How an icon of one size meets the pixels: even lines, or odd ones around the middle of a pixel.
+private class Grid {
+    var unit: Float
+    var line: Float
+
+    fn odd() -> Bool { return int(this.line) % 2 == 1 }
+    fn free(value: Float) -> Float { return (value - 8) * this.unit }
+    fn middle(value: Float) -> Float {
+        let at = this.free(value)
+        return math.sign(at) * floor(abs(at) + 0.5)
+    }
+    fn side(value: Float) -> Float {
+        if !this.odd() { return this.middle(value) }
+        let at = this.free(value)
+        return math.sign(at) * (floor(abs(at)) + 0.5)
+    }
+}
+private class Corner {
+    var x: Float
+    var y: Float
+    var upright: Bool = false
+    var level: Bool = false
+    var last: Bool = false
+}
+// Takes the calls of a path. Straight lines and boxes then move to whole pixels, so that they stay sharp.
+private class Pen {
+    var parts: [fn(Grid) -> Shape]
+    private var steps: [fn(gfx.Path, Grid, Bool)] = []
+    private var line: [Corner] = []
+    private var straight: Bool = false
+
+    private fn corner(x: Float, y: Float) -> Corner {
+        let next = Corner(x, y)
+        this.line.push(next)
+        return next
+    }
+    private fn join(a: Corner, b: Corner) {
+        if a.x == b.x { a.upright = true; b.upright = true; this.straight = true }
+        if a.y == b.y { a.level = true; b.level = true; this.straight = true }
+    }
+    private fn end() {
+        if this.line.length > 1 { this.line[0].last = true; this.line[this.line.length - 1].last = true }
+        this.line = []
+    }
+    fn moveTo(x: Float, y: Float) -> Pen {
+        this.end()
+        let to = this.corner(x, y)
+        this.steps.push(fn(path: gfx.Path, grid: Grid, filled: Bool) { path.moveTo(across(to, grid, filled), along(to, grid, filled)) })
+        return this
+    }
+    fn lineTo(x: Float, y: Float) -> Pen {
+        let from = this.line[this.line.length - 1]
+        let to = this.corner(x, y)
+        this.join(from, to)
+        this.steps.push(fn(path: gfx.Path, grid: Grid, filled: Bool) { path.lineTo(across(to, grid, filled), along(to, grid, filled)) })
+        return this
+    }
+    fn curveTo(controlX: Float, controlY: Float, x: Float, y: Float) -> Pen {
+        let to = this.corner(x, y)
+        this.steps.push(fn(path: gfx.Path, grid: Grid, filled: Bool) {
+            path.curveTo(grid.free(controlX), grid.free(controlY), across(to, grid, filled), along(to, grid, filled))
+        })
+        return this
+    }
+    fn close() -> Pen {
+        this.join(this.line[this.line.length - 1], this.line[0])
+        this.line = []
+        this.steps.push(fn(path: gfx.Path, grid: Grid, filled: Bool) { path.close() })
+        return this
+    }
+    fn rectangle(x: Float, y: Float, w: Float, h: Float, radius: Float) -> Pen {
+        this.end()
+        this.straight = true
+        this.steps.push(fn(path: gfx.Path, grid: Grid, filled: Bool) {
+            let place = fn(value: Float) -> Float { return match filled { true => grid.side(value), false => grid.middle(value) } }
+            let left = place(x)
+            let top = place(y)
+            path.rectangle(left, top, max(1, place(x + w) - left), max(1, place(y + h) - top), radius * grid.unit)
+        })
+        return this
+    }
+    fn ellipse(x: Float, y: Float, radiusX: Float, radiusY: Float) -> Pen {
+        this.end()
+        this.steps.push(fn(path: gfx.Path, grid: Grid, filled: Bool) {
+            if filled { path.ellipse(grid.middle(x), grid.middle(y), radiusX * grid.unit, radiusY * grid.unit) }
+            else { path.ellipse(grid.free(x), grid.free(y), radiusX * grid.unit, radiusY * grid.unit) }
+        })
+        return this
+    }
+    fn fill() { this.finish(0) }
+    fn stroke(weight: Float) { this.finish(weight) }
+    private fn finish(weight: Float) {
+        this.end()
+        let steps = this.steps
+        let straight = this.straight
+        this.parts.push(fn(grid: Grid) -> Shape {
+            let path = gfx.Path()
+            for step in steps { step(path, grid, weight == 0) }
+            if weight == 0 { return Shape(path, 0) }
+            return Shape(path, match straight { true => grid.line, false => max(1.15, weight * grid.unit) })
+        })
+    }
+}
+private fn across(at: Corner, grid: Grid, filled: Bool) -> Float { return fitted(at.x, at.upright, at.level && at.last, grid, filled) }
+private fn along(at: Corner, grid: Grid, filled: Bool) -> Float { return fitted(at.y, at.level, at.upright && at.last, grid, filled) }
+private fn fitted(value: Float, straight: Bool, last: Bool, grid: Grid, filled: Bool) -> Float {
+    if straight && !filled { return grid.middle(value) }
+    if straight || last { return grid.side(value) }
+    return grid.free(value)
+}
+
 // Pictures on a grid of 16, drawn with lines of the same weight.
-fn icon(name: String, x: Float, y: Float, size: Float, color: Int) {
-    let s = size / 16
-    let ink = gfx.Color(color)
-    gfx.transform(x, y, 0, s, s)
-    let p = gfx.Path()
+private fn draft(name: String, parts: [fn(Grid) -> Shape]) {
+    let p = Pen(parts)
     let weight = 1.25
-    if name == "play" { p.moveTo(5, 3.2).lineTo(12.6, 8).lineTo(5, 12.8).close().fill(ink) }
-    else if name == "stop" { p.rectangle(4, 4, 8, 8, 1.2).fill(ink) }
-    else if name == "pause" { p.rectangle(4, 3.6, 2.8, 8.8, 0.8).rectangle(9.2, 3.6, 2.8, 8.8, 0.8).fill(ink) }
+    if name == "play" { p.moveTo(5, 3.2).lineTo(12.6, 8).lineTo(5, 12.8).close().fill() }
+    else if name == "stop" { p.rectangle(4, 4, 8, 8, 1.2).fill() }
+    else if name == "pause" { p.rectangle(4, 3.6, 2.8, 8.8, 0.8).rectangle(9.2, 3.6, 2.8, 8.8, 0.8).fill() }
     else if name == "bug" {
         p.ellipse(8, 9.2, 3.5, 4.2).moveTo(8, 5.2).lineTo(8, 13.2).moveTo(4.6, 7.6).lineTo(2, 6).moveTo(4.4, 9.6).lineTo(1.6, 9.6).moveTo(4.8, 11.6).lineTo(2.4, 13.4)
         p.moveTo(11.4, 7.6).lineTo(14, 6).moveTo(11.6, 9.6).lineTo(14.4, 9.6).moveTo(11.2, 11.6).lineTo(13.6, 13.4)
-        p.moveTo(5.9, 5.4).curveTo(6, 2.9, 8, 2.9).curveTo(10, 2.9, 10.1, 5.4).stroke(weight, ink)
+        p.moveTo(5.9, 5.4).curveTo(6, 2.9, 8, 2.9).curveTo(10, 2.9, 10.1, 5.4).stroke(weight)
     } else if name == "over" {
-        p.moveTo(2.4, 8.6).curveTo(4, 3.4, 8, 3.4).curveTo(11.4, 3.4, 13, 7.6).moveTo(13.6, 3.8).lineTo(13.2, 7.9).lineTo(9.4, 6.6).stroke(weight, ink)
-        gfx.Path().ellipse(8, 11.8, 1.6, 1.6).fill(ink)
+        p.moveTo(2.4, 8.6).curveTo(4, 3.4, 8, 3.4).curveTo(11.4, 3.4, 13, 7.6).moveTo(13.6, 3.8).lineTo(13.2, 7.9).lineTo(9.4, 6.6).stroke(weight)
+        Pen(parts).ellipse(8, 11.8, 1.6, 1.6).fill()
     } else if name == "into" || name == "out" {
-        if name == "into" { p.moveTo(8, 2).lineTo(8, 8.8).moveTo(4.8, 5.8).lineTo(8, 9).lineTo(11.2, 5.8).stroke(weight, ink) }
-        else { p.moveTo(8, 9).lineTo(8, 2.2).moveTo(4.8, 5.2).lineTo(8, 2).lineTo(11.2, 5.2).stroke(weight, ink) }
-        gfx.Path().ellipse(8, 12.6, 1.6, 1.6).fill(ink)
-    } else if name == "dot" { p.ellipse(8, 8, 3.4, 3.4).fill(ink) }
-    else if name == "right" { p.moveTo(6.3, 4.3).lineTo(10, 8).lineTo(6.3, 11.7).stroke(weight, ink) }
-    else if name == "down" { p.moveTo(4.3, 6.3).lineTo(8, 10).lineTo(11.7, 6.3).stroke(weight, ink) }
-    else if name == "up" { p.moveTo(4.3, 9.7).lineTo(8, 6).lineTo(11.7, 9.7).stroke(weight, ink) }
+        if name == "into" { p.moveTo(8, 2).lineTo(8, 8.8).moveTo(4.8, 5.8).lineTo(8, 9).lineTo(11.2, 5.8).stroke(weight) }
+        else { p.moveTo(8, 9).lineTo(8, 2.2).moveTo(4.8, 5.2).lineTo(8, 2).lineTo(11.2, 5.2).stroke(weight) }
+        Pen(parts).ellipse(8, 12.6, 1.6, 1.6).fill()
+    } else if name == "dot" { p.ellipse(8, 8, 3.4, 3.4).fill() }
+    else if name == "right" { p.moveTo(6.3, 4.3).lineTo(10, 8).lineTo(6.3, 11.7).stroke(weight) }
+    else if name == "down" { p.moveTo(4.3, 6.3).lineTo(8, 10).lineTo(11.7, 6.3).stroke(weight) }
+    else if name == "up" { p.moveTo(4.3, 9.7).lineTo(8, 6).lineTo(11.7, 9.7).stroke(weight) }
     else if name == "case" {
-        p.moveTo(1.6, 12).lineTo(4.8, 4).lineTo(8, 12).moveTo(2.8, 9.2).lineTo(6.8, 9.2).stroke(weight, ink)
-        gfx.Path().ellipse(11.4, 9.8, 2.2, 2.2).moveTo(13.7, 7.4).lineTo(13.7, 12.2).stroke(weight, ink)
-    } else if name == "close" { p.moveTo(4.5, 4.5).lineTo(11.5, 11.5).moveTo(11.5, 4.5).lineTo(4.5, 11.5).stroke(weight, ink) }
-    else if name == "plus" { p.moveTo(8, 3.5).lineTo(8, 12.5).moveTo(3.5, 8).lineTo(12.5, 8).stroke(weight, ink) }
-    else if name == "menu" { p.moveTo(2.5, 4.5).lineTo(13.5, 4.5).moveTo(2.5, 8).lineTo(13.5, 8).moveTo(2.5, 11.5).lineTo(13.5, 11.5).stroke(weight, ink) }
-    else if name == "more" { p.ellipse(3.5, 8, 1.1, 1.1).ellipse(8, 8, 1.1, 1.1).ellipse(12.5, 8, 1.1, 1.1).fill(ink) }
-    else if name == "search" { p.ellipse(7, 7, 4.2, 4.2).moveTo(10.1, 10.1).lineTo(13.4, 13.4).stroke(weight, ink) }
+        p.moveTo(1.6, 12).lineTo(4.8, 4).lineTo(8, 12).moveTo(2.8, 9.2).lineTo(6.8, 9.2).stroke(weight)
+        Pen(parts).ellipse(11.4, 9.8, 2.2, 2.2).moveTo(13.7, 7.4).lineTo(13.7, 12.2).stroke(weight)
+    } else if name == "close" { p.moveTo(4.5, 4.5).lineTo(11.5, 11.5).moveTo(11.5, 4.5).lineTo(4.5, 11.5).stroke(weight) }
+    else if name == "plus" { p.moveTo(8, 3.5).lineTo(8, 12.5).moveTo(3.5, 8).lineTo(12.5, 8).stroke(weight) }
+    else if name == "menu" { p.moveTo(2.5, 4.5).lineTo(13.5, 4.5).moveTo(2.5, 8).lineTo(13.5, 8).moveTo(2.5, 11.5).lineTo(13.5, 11.5).stroke(weight) }
+    else if name == "more" { p.ellipse(3.5, 8, 1.1, 1.1).ellipse(8, 8, 1.1, 1.1).ellipse(12.5, 8, 1.1, 1.1).fill() }
+    else if name == "search" { p.ellipse(7, 7, 4.2, 4.2).moveTo(10.1, 10.1).lineTo(13.4, 13.4).stroke(weight) }
     else if name == "left panel" {
-        p.rectangle(2, 3, 12, 10, 1.6).moveTo(6.2, 3).lineTo(6.2, 13).stroke(weight, ink)
+        p.rectangle(2, 3, 12, 10, 1.6).moveTo(6.2, 3).lineTo(6.2, 13).stroke(weight)
     } else if name == "bottom panel" {
-        p.rectangle(2, 3, 12, 10, 1.6).moveTo(2, 9.3).lineTo(14, 9.3).stroke(weight, ink)
+        p.rectangle(2, 3, 12, 10, 1.6).moveTo(2, 9.3).lineTo(14, 9.3).stroke(weight)
     } else if name == "folder" || name == "folder open" {
         p.moveTo(2, 12).lineTo(2, 4.4).lineTo(2.6, 3.6).lineTo(6, 3.6).lineTo(7.4, 5.2).lineTo(13.4, 5.2).lineTo(14, 5.9).lineTo(14, 12)
-        p.lineTo(13.3, 12.7).lineTo(2.7, 12.7).close().stroke(weight, ink)
-        if name == "folder open" { gfx.Path().moveTo(2.4, 7.8).lineTo(13.6, 7.8).stroke(weight, ink) }
+        p.lineTo(13.3, 12.7).lineTo(2.7, 12.7).close().stroke(weight)
+        if name == "folder open" { Pen(parts).moveTo(2.4, 7.8).lineTo(13.6, 7.8).stroke(weight) }
     } else if name == "file" {
         p.moveTo(3.5, 2.2).lineTo(9.3, 2.2).lineTo(12.5, 5.4).lineTo(12.5, 13.8).lineTo(3.5, 13.8).close()
-        p.moveTo(9.2, 2.4).lineTo(9.2, 5.6).lineTo(12.3, 5.6).stroke(weight, ink)
+        p.moveTo(9.2, 2.4).lineTo(9.2, 5.6).lineTo(12.3, 5.6).stroke(weight)
     } else if name == "code" {
-        p.moveTo(5.4, 4.4).lineTo(1.9, 8).lineTo(5.4, 11.6).moveTo(10.6, 4.4).lineTo(14.1, 8).lineTo(10.6, 11.6).stroke(1.4, ink)
+        p.moveTo(5.4, 4.4).lineTo(1.9, 8).lineTo(5.4, 11.6).moveTo(10.6, 4.4).lineTo(14.1, 8).lineTo(10.6, 11.6).stroke(1.4)
     } else if name == "braces" {
         p.moveTo(6.4, 3).curveTo(4.4, 3, 4.4, 5).curveTo(4.4, 7.8, 2.8, 8).curveTo(4.4, 8.2, 4.4, 11).curveTo(4.4, 13, 6.4, 13)
         p.moveTo(9.6, 3).curveTo(11.6, 3, 11.6, 5).curveTo(11.6, 7.8, 13.2, 8).curveTo(11.6, 8.2, 11.6, 11).curveTo(11.6, 13, 9.6, 13)
-        p.stroke(weight, ink)
+        p.stroke(weight)
     } else if name == "picture" {
-        p.rectangle(2.2, 3, 11.6, 10, 1.4).moveTo(2.6, 11).lineTo(6, 7.6).lineTo(8.4, 10).lineTo(10.2, 8.3).lineTo(13.4, 11.4).stroke(weight, ink)
-        gfx.Path().ellipse(10.7, 5.8, 1, 1).fill(ink)
+        p.rectangle(2.2, 3, 11.6, 10, 1.4).moveTo(2.6, 11).lineTo(6, 7.6).lineTo(8.4, 10).lineTo(10.2, 8.3).lineTo(13.4, 11.4).stroke(weight)
+        Pen(parts).ellipse(10.7, 5.8, 1, 1).fill()
     } else if name == "sound" {
-        p.moveTo(6.2, 11.6).lineTo(6.2, 3.6).lineTo(12.6, 2.6).lineTo(12.6, 10.4).stroke(weight, ink)
-        gfx.Path().ellipse(4.6, 11.8, 1.8, 1.5).ellipse(11, 10.6, 1.8, 1.5).fill(ink)
+        p.moveTo(6.2, 11.6).lineTo(6.2, 3.6).lineTo(12.6, 2.6).lineTo(12.6, 10.4).stroke(weight)
+        Pen(parts).ellipse(4.6, 11.8, 1.8, 1.5).ellipse(11, 10.6, 1.8, 1.5).fill()
     } else if name == "shader" {
         p.moveTo(8, 2).lineTo(13.4, 5).lineTo(13.4, 11).lineTo(8, 14).lineTo(2.6, 11).lineTo(2.6, 5).close()
-        p.moveTo(2.8, 5.1).lineTo(8, 8).lineTo(13.2, 5.1).moveTo(8, 8).lineTo(8, 13.8).stroke(weight, ink)
-    } else if name == "text" { p.moveTo(3, 4).lineTo(13, 4).moveTo(3, 8).lineTo(13, 8).moveTo(3, 12).lineTo(9, 12).stroke(weight, ink) }
+        p.moveTo(2.8, 5.1).lineTo(8, 8).lineTo(13.2, 5.1).moveTo(8, 8).lineTo(8, 13.8).stroke(weight)
+    } else if name == "text" { p.moveTo(3, 4).lineTo(13, 4).moveTo(3, 8).lineTo(13, 8).moveTo(3, 12).lineTo(9, 12).stroke(weight) }
     else if name == "error" {
-        p.ellipse(8, 8, 5.8, 5.8).moveTo(5.9, 5.9).lineTo(10.1, 10.1).moveTo(10.1, 5.9).lineTo(5.9, 10.1).stroke(weight, ink)
+        p.ellipse(8, 8, 5.8, 5.8).moveTo(5.9, 5.9).lineTo(10.1, 10.1).moveTo(10.1, 5.9).lineTo(5.9, 10.1).stroke(weight)
     } else if name == "warning" {
-        p.moveTo(8, 2.4).lineTo(14.2, 13.2).lineTo(1.8, 13.2).close().moveTo(8, 6.4).lineTo(8, 9.8).stroke(weight, ink)
-        gfx.Path().ellipse(8, 11.4, 0.8, 0.8).fill(ink)
+        p.moveTo(8, 2.4).lineTo(14.2, 13.2).lineTo(1.8, 13.2).close().moveTo(8, 6.4).lineTo(8, 9.8).stroke(weight)
+        Pen(parts).ellipse(8, 11.4, 0.8, 0.8).fill()
     } else if name == "pointer" {
-        p.moveTo(4, 2.4).lineTo(4, 12.4).lineTo(6.8, 9.8).lineTo(8.6, 13.6).lineTo(10.4, 12.8).lineTo(8.7, 9.2).lineTo(12.3, 9).close().stroke(weight, ink)
+        p.moveTo(4, 2.4).lineTo(4, 12.4).lineTo(6.8, 9.8).lineTo(8.6, 13.6).lineTo(10.4, 12.8).lineTo(8.7, 9.2).lineTo(12.3, 9).close().stroke(weight)
     } else if name == "brush" {
-        p.moveTo(13.4, 2.6).lineTo(7.4, 8.6).moveTo(6, 8.4).curveTo(3.6, 8.6, 4.4, 11.6).curveTo(3.9, 12.6, 2.4, 12.8).curveTo(7.4, 14.2, 7.8, 10.4).lineTo(6, 8.4).stroke(weight, ink)
-    } else if name == "frame" { p.rectangle(2.6, 3.6, 10.8, 8.8, 0.6).stroke(weight, ink) }
+        p.moveTo(13.4, 2.6).lineTo(7.4, 8.6).moveTo(6, 8.4).curveTo(3.6, 8.6, 4.4, 11.6).curveTo(3.9, 12.6, 2.4, 12.8).curveTo(7.4, 14.2, 7.8, 10.4).lineTo(6, 8.4).stroke(weight)
+    } else if name == "frame" { p.rectangle(2.6, 3.6, 10.8, 8.8, 0.6).stroke(weight) }
     else if name == "bucket" {
-        p.moveTo(7, 2.6).lineTo(12.6, 8.2).lineTo(7.4, 13.2).lineTo(2.4, 8).close().moveTo(2.8, 8.2).lineTo(12.2, 8.2).stroke(weight, ink)
-        gfx.Path().ellipse(13.4, 12, 1.1, 1.5).fill(ink)
+        p.moveTo(7, 2.6).lineTo(12.6, 8.2).lineTo(7.4, 13.2).lineTo(2.4, 8).close().moveTo(2.8, 8.2).lineTo(12.2, 8.2).stroke(weight)
+        Pen(parts).ellipse(13.4, 12, 1.1, 1.5).fill()
     } else if name == "eraser" {
-        p.moveTo(9.4, 2.8).lineTo(13.4, 6.8).lineTo(7, 13.2).lineTo(5, 13.2).lineTo(2.4, 10.4).lineTo(2.4, 9.8).close().moveTo(6, 6.2).lineTo(10, 10.2).moveTo(7, 13.2).lineTo(13.4, 13.2).stroke(weight, ink)
+        p.moveTo(9.4, 2.8).lineTo(13.4, 6.8).lineTo(7, 13.2).lineTo(5, 13.2).lineTo(2.4, 10.4).lineTo(2.4, 9.8).close().moveTo(6, 6.2).lineTo(10, 10.2).moveTo(7, 13.2).lineTo(13.4, 13.2).stroke(weight)
     } else if name == "pin" {
-        p.moveTo(8, 13.8).lineTo(4.6, 9).curveTo(2.4, 5.4, 5, 2.4).curveTo(8, 1, 11, 2.4).curveTo(13.6, 5.4, 11.4, 9).close().stroke(weight, ink)
-        gfx.Path().ellipse(8, 6.2, 1.6, 1.6).fill(ink)
-    } else if name == "grid" { p.rectangle(2.6, 2.6, 10.8, 10.8, 0.6).moveTo(6.2, 2.6).lineTo(6.2, 13.4).moveTo(9.8, 2.6).lineTo(9.8, 13.4).moveTo(2.6, 6.2).lineTo(13.4, 6.2).moveTo(2.6, 9.8).lineTo(13.4, 9.8).stroke(1, ink) }
+        p.moveTo(8, 13.8).lineTo(4.6, 9).curveTo(2.4, 5.4, 5, 2.4).curveTo(8, 1, 11, 2.4).curveTo(13.6, 5.4, 11.4, 9).close().stroke(weight)
+        Pen(parts).ellipse(8, 6.2, 1.6, 1.6).fill()
+    } else if name == "grid" { p.rectangle(2.6, 2.6, 10.8, 10.8, 0.6).moveTo(6.2, 2.6).lineTo(6.2, 13.4).moveTo(9.8, 2.6).lineTo(9.8, 13.4).moveTo(2.6, 6.2).lineTo(13.4, 6.2).moveTo(2.6, 9.8).lineTo(13.4, 9.8).stroke(1) }
     else if name == "magnet" {
         p.moveTo(3, 2.6).lineTo(3, 8.6).curveTo(3.2, 13.4, 8, 13.4).curveTo(12.8, 13.4, 13, 8.6).lineTo(13, 2.6).lineTo(10, 2.6).lineTo(10, 8.4).curveTo(9.8, 10.4, 8, 10.4).curveTo(6.2, 10.4, 6, 8.4).lineTo(6, 2.6).close()
-        p.moveTo(3, 5.2).lineTo(6, 5.2).moveTo(10, 5.2).lineTo(13, 5.2).stroke(weight, ink)
-    } else if name == "eye" { p.moveTo(1.8, 8).curveTo(8, 1, 14.2, 8).curveTo(8, 15, 1.8, 8).stroke(weight, ink); gfx.Path().ellipse(8, 8, 1.8, 1.8).fill(ink) }
-    else if name == "eye off" { p.moveTo(1.8, 7).curveTo(8, 12.4, 14.2, 7).moveTo(4, 9.4).lineTo(2.8, 11.2).moveTo(8, 10.2).lineTo(8, 12.4).moveTo(12, 9.4).lineTo(13.2, 11.2).stroke(weight, ink) }
+        p.moveTo(3, 5.2).lineTo(6, 5.2).moveTo(10, 5.2).lineTo(13, 5.2).stroke(weight)
+    } else if name == "eye" { p.moveTo(1.8, 8).curveTo(8, 1, 14.2, 8).curveTo(8, 15, 1.8, 8).stroke(weight); Pen(parts).ellipse(8, 8, 1.8, 1.8).fill() }
+    else if name == "eye off" { p.moveTo(1.8, 7).curveTo(8, 12.4, 14.2, 7).moveTo(4, 9.4).lineTo(2.8, 11.2).moveTo(8, 10.2).lineTo(8, 12.4).moveTo(12, 9.4).lineTo(13.2, 11.2).stroke(weight) }
     else if name == "trash" {
-        p.moveTo(2.8, 4.4).lineTo(13.2, 4.4).moveTo(6, 4.2).lineTo(6, 2.6).lineTo(10, 2.6).lineTo(10, 4.2).moveTo(4, 4.6).lineTo(4.6, 13.4).lineTo(11.4, 13.4).lineTo(12, 4.6).stroke(weight, ink)
+        p.moveTo(2.8, 4.4).lineTo(13.2, 4.4).moveTo(6, 4.2).lineTo(6, 2.6).lineTo(10, 2.6).lineTo(10, 4.2).moveTo(4, 4.6).lineTo(4.6, 13.4).lineTo(11.4, 13.4).lineTo(12, 4.6).stroke(weight)
     } else if name == "level" {
-        p.rectangle(2.4, 2.4, 11.2, 11.2, 1.2).moveTo(2.6, 9.4).lineTo(6.4, 9.4).lineTo(6.4, 6.4).lineTo(10, 6.4).lineTo(10, 10.6).lineTo(13.4, 10.6).stroke(weight, ink)
-    } else if name == "check" { p.moveTo(3.2, 8.4).lineTo(6.6, 11.6).lineTo(12.8, 4.8).stroke(1.5, ink) }
+        p.rectangle(2.4, 2.4, 11.2, 11.2, 1.2).moveTo(2.6, 9.4).lineTo(6.4, 9.4).lineTo(6.4, 6.4).lineTo(10, 6.4).lineTo(10, 10.6).lineTo(13.4, 10.6).stroke(weight)
+    } else if name == "check" { p.moveTo(3.2, 8.4).lineTo(6.6, 11.6).lineTo(12.8, 4.8).stroke(1.5) }
     else if strings.startsWith(name, "x ") || strings.startsWith(name, "y ") {
         // Boxes against a line, across or down.
         let kind = substring(name, 2, name.length - 2)
@@ -210,34 +357,33 @@ fn icon(name: String, x: Float, y: Float, size: Float, color: Int) {
         else if kind == "end" { put(12.8, 2, 1.2, 12); put(3.4, 4, 8, 3); put(6.4, 9, 5, 3) }
         else if kind == "stretch" { put(2, 2, 1.2, 12); put(12.8, 2, 1.2, 12); put(4.6, 4, 6.8, 3); put(4.6, 9, 6.8, 3) }
         else { put(2, 2, 1.2, 12); put(12.8, 2, 1.2, 12); put(4.4, 4.5, 2.6, 7); put(9, 4.5, 2.6, 7) }
-        p.fill(ink)
-    } else if name == "column" { p.rectangle(3, 2.4, 10, 3, 0.8).rectangle(3, 6.6, 10, 3, 0.8).rectangle(3, 10.8, 10, 3, 0.8).stroke(1.1, ink) }
-    else if name == "row" { p.rectangle(2.4, 3, 3, 10, 0.8).rectangle(6.6, 3, 3, 10, 0.8).rectangle(10.8, 3, 3, 10, 0.8).stroke(1.1, ink) }
-    else if name == "panel" { p.rectangle(2.4, 2.8, 11.2, 10.4, 2).stroke(weight, ink) }
-    else if name == "letter" { p.moveTo(3.4, 4.6).lineTo(3.4, 3).lineTo(12.6, 3).lineTo(12.6, 4.6).moveTo(8, 3).lineTo(8, 13).moveTo(6.2, 13).lineTo(9.8, 13).stroke(weight, ink) }
-    else if name == "button" { p.rectangle(1.8, 4.4, 12.4, 7.2, 2.4).moveTo(5, 8).lineTo(11, 8).stroke(weight, ink) }
-    else if name == "input" { p.rectangle(1.8, 4.2, 12.4, 7.6, 1.2).moveTo(4.6, 6.2).lineTo(4.6, 9.8).stroke(weight, ink) }
-    else if name == "box" { p.rectangle(3, 3, 10, 10, 1.6).moveTo(5.4, 8.2).lineTo(7.4, 10).lineTo(10.8, 6).stroke(weight, ink) }
-    else if name == "switch" { p.rectangle(1.8, 4.6, 12.4, 6.8, 3.4).stroke(weight, ink); gfx.Path().ellipse(10.6, 8, 2, 2).fill(ink) }
-    else if name == "slider" { p.moveTo(1.8, 8).lineTo(7, 8).moveTo(11.4, 8).lineTo(14.2, 8).ellipse(9.2, 8, 2.2, 2.2).stroke(weight, ink) }
-    else if name == "tabs" { p.moveTo(1.8, 12.6).lineTo(1.8, 4).lineTo(6.6, 4).lineTo(6.6, 6.8).lineTo(14.2, 6.8).lineTo(14.2, 12.6).close().stroke(weight, ink) }
-    else if name == "bar" { p.rectangle(1.8, 5.8, 12.4, 4.4, 2.2).stroke(weight, ink); gfx.Path().rectangle(3, 7, 6, 2, 1).fill(ink) }
-    else if name == "list" { p.moveTo(5.4, 4).lineTo(13.6, 4).moveTo(5.4, 8).lineTo(13.6, 8).moveTo(5.4, 12).lineTo(13.6, 12).stroke(weight, ink); gfx.Path().ellipse(2.8, 4, 0.9, 0.9).ellipse(2.8, 8, 0.9, 0.9).ellipse(2.8, 12, 0.9, 0.9).fill(ink) }
-    else if name == "space" { p.moveTo(2.4, 5).lineTo(2.4, 11).moveTo(13.6, 5).lineTo(13.6, 11).moveTo(4.4, 8).lineTo(11.6, 8).stroke(weight, ink) }
-    else if name == "screens" { p.rectangle(1.8, 3, 8.6, 7, 1).moveTo(4, 12.6).lineTo(8.2, 12.6).rectangle(11.8, 5.4, 3, 7.2, 0.8).stroke(weight, ink) }
-    else if name == "part" { p.moveTo(8, 1.8).lineTo(14.2, 8).lineTo(8, 14.2).lineTo(1.8, 8).close().moveTo(8, 5.6).lineTo(10.4, 8).lineTo(8, 10.4).lineTo(5.6, 8).close().stroke(1.1, ink) }
-    else if name == "again" { p.moveTo(12.6, 5.4).curveTo(10.6, 2.4, 7, 3).curveTo(3, 3.8, 3, 8).curveTo(3.2, 12.8, 8, 13).curveTo(11.6, 12.9, 12.8, 9.8).moveTo(13, 2.2).lineTo(12.8, 5.7).lineTo(9.3, 5.5).stroke(weight, ink) }
-    else if name == "step" { p.moveTo(4, 3.6).lineTo(9.6, 8).lineTo(4, 12.4).close().rectangle(10.6, 3.6, 1.8, 8.8, 0.6).fill(ink) }
+        p.fill()
+    } else if name == "column" { p.rectangle(3, 2.4, 10, 11.2, 1).moveTo(3, 6).lineTo(13, 6).moveTo(3, 10).lineTo(13, 10).stroke(weight) }
+    else if name == "row" { p.rectangle(2.4, 3, 11.2, 10, 1).moveTo(6, 3).lineTo(6, 13).moveTo(10, 3).lineTo(10, 13).stroke(weight) }
+    else if name == "panel" { p.rectangle(2.4, 2.8, 11.2, 10.4, 2).stroke(weight) }
+    else if name == "letter" { p.moveTo(3.4, 4.6).lineTo(3.4, 3).lineTo(12.6, 3).lineTo(12.6, 4.6).moveTo(8, 3).lineTo(8, 13).moveTo(6.2, 13).lineTo(9.8, 13).stroke(weight) }
+    else if name == "button" { p.rectangle(1.8, 4.4, 12.4, 7.2, 2.4).moveTo(5, 8).lineTo(11, 8).stroke(weight) }
+    else if name == "input" { p.rectangle(1.8, 4.2, 12.4, 7.6, 1.2).moveTo(4.6, 6.2).lineTo(4.6, 9.8).stroke(weight) }
+    else if name == "box" { p.rectangle(3, 3, 10, 10, 1.6).moveTo(5.4, 8.2).lineTo(7.4, 10).lineTo(10.8, 6).stroke(weight) }
+    else if name == "switch" { p.rectangle(1.8, 4.6, 12.4, 6.8, 3.4).stroke(weight); Pen(parts).ellipse(10.6, 8, 2, 2).fill() }
+    else if name == "slider" { p.moveTo(1.8, 8).lineTo(7, 8).moveTo(11.4, 8).lineTo(14.2, 8).ellipse(9.2, 8, 2.2, 2.2).stroke(weight) }
+    else if name == "tabs" { p.moveTo(1.8, 12.6).lineTo(1.8, 4).lineTo(6.6, 4).lineTo(6.6, 6.8).lineTo(14.2, 6.8).lineTo(14.2, 12.6).close().stroke(weight) }
+    else if name == "bar" { p.rectangle(1.8, 5, 12.4, 6, 2.6).stroke(weight); Pen(parts).rectangle(4, 7.2, 5, 1.6, 0.8).fill() }
+    else if name == "list" { p.moveTo(5.4, 4).lineTo(13.6, 4).moveTo(5.4, 8).lineTo(13.6, 8).moveTo(5.4, 12).lineTo(13.6, 12).stroke(weight); Pen(parts).ellipse(2.8, 4, 0.9, 0.9).ellipse(2.8, 8, 0.9, 0.9).ellipse(2.8, 12, 0.9, 0.9).fill() }
+    else if name == "space" { p.moveTo(2.4, 5).lineTo(2.4, 11).moveTo(13.6, 5).lineTo(13.6, 11).moveTo(4.4, 8).lineTo(11.6, 8).stroke(weight) }
+    else if name == "screens" { p.rectangle(1.8, 3, 8.6, 7, 1).moveTo(4, 12.6).lineTo(8.2, 12.6).rectangle(11.8, 5.4, 3, 7.2, 0.8).stroke(weight) }
+    else if name == "part" { p.moveTo(8, 1.8).lineTo(14.2, 8).lineTo(8, 14.2).lineTo(1.8, 8).close().moveTo(8, 5.6).lineTo(10.4, 8).lineTo(8, 10.4).lineTo(5.6, 8).close().stroke(1.1) }
+    else if name == "again" { p.moveTo(12.6, 5.4).curveTo(10.6, 2.4, 7, 3).curveTo(3, 3.8, 3, 8).curveTo(3.2, 12.8, 8, 13).curveTo(11.6, 12.9, 12.8, 9.8).moveTo(13, 2.2).lineTo(12.8, 5.7).lineTo(9.3, 5.5).stroke(weight) }
+    else if name == "step" { p.moveTo(4, 3.6).lineTo(9.6, 8).lineTo(4, 12.4).close().rectangle(10.6, 3.6, 1.8, 8.8, 0.6).fill() }
     else if name == "speaker" || name == "speaker off" {
         p.moveTo(2, 6).lineTo(4.4, 6).lineTo(7.8, 3.2).lineTo(7.8, 12.8).lineTo(4.4, 10).lineTo(2, 10).close()
         if name == "speaker" { p.moveTo(10, 5.8).curveTo(11.8, 8, 10, 10.2).moveTo(12, 4).curveTo(15, 8, 12, 12) } else { p.moveTo(10.4, 6.2).lineTo(14, 9.8).moveTo(14, 6.2).lineTo(10.4, 9.8) }
-        p.stroke(weight, ink)
-    } else if name == "apart" { p.moveTo(7, 3.4).lineTo(3, 3.4).lineTo(3, 13).lineTo(12.6, 13).lineTo(12.6, 9).moveTo(9.4, 2.6).lineTo(13.4, 2.6).lineTo(13.4, 6.6).moveTo(13.2, 2.8).lineTo(7.4, 8.6).stroke(weight, ink) }
-    else if name == "whole" { p.moveTo(2.8, 6).lineTo(2.8, 2.8).lineTo(6, 2.8).moveTo(10, 2.8).lineTo(13.2, 2.8).lineTo(13.2, 6).moveTo(13.2, 10).lineTo(13.2, 13.2).lineTo(10, 13.2).moveTo(6, 13.2).lineTo(2.8, 13.2).lineTo(2.8, 10).stroke(weight, ink) }
-    else if name == "split" { p.rectangle(2, 3, 12, 10, 1.4).moveTo(8, 3).lineTo(8, 13).stroke(weight, ink) }
-    else if name == "link" { p.moveTo(6.6, 9.4).lineTo(9.4, 6.6).moveTo(7.4, 4.8).lineTo(9, 3.2).curveTo(11, 1.6, 12.8, 3.2).curveTo(14.4, 5, 12.8, 7).lineTo(11.2, 8.6).moveTo(8.6, 11.2).lineTo(7, 12.8).curveTo(5, 14.4, 3.2, 12.8).curveTo(1.6, 11, 3.2, 9).lineTo(4.8, 7.4).stroke(weight, ink) }
-    else if name == "phone" { p.rectangle(4, 1.6, 8, 12.8, 1.8).moveTo(7, 12).lineTo(9, 12).stroke(weight, ink) }
-    else if name == "globe" { p.ellipse(8, 8, 6, 6).ellipse(8, 8, 2.6, 6).moveTo(2, 8).lineTo(14, 8).stroke(1.2, ink) }
+        p.stroke(weight)
+    } else if name == "apart" { p.moveTo(7, 3.4).lineTo(3, 3.4).lineTo(3, 13).lineTo(12.6, 13).lineTo(12.6, 9).moveTo(9.4, 2.6).lineTo(13.4, 2.6).lineTo(13.4, 6.6).moveTo(13.2, 2.8).lineTo(7.4, 8.6).stroke(weight) }
+    else if name == "whole" { p.moveTo(2.8, 6).lineTo(2.8, 2.8).lineTo(6, 2.8).moveTo(10, 2.8).lineTo(13.2, 2.8).lineTo(13.2, 6).moveTo(13.2, 10).lineTo(13.2, 13.2).lineTo(10, 13.2).moveTo(6, 13.2).lineTo(2.8, 13.2).lineTo(2.8, 10).stroke(weight) }
+    else if name == "split" { p.rectangle(2, 3, 12, 10, 1.4).moveTo(8, 3).lineTo(8, 13).stroke(weight) }
+    else if name == "link" { p.moveTo(6.6, 9.4).lineTo(9.4, 6.6).moveTo(7.4, 4.8).lineTo(9, 3.2).curveTo(11, 1.6, 12.8, 3.2).curveTo(14.4, 5, 12.8, 7).lineTo(11.2, 8.6).moveTo(8.6, 11.2).lineTo(7, 12.8).curveTo(5, 14.4, 3.2, 12.8).curveTo(1.6, 11, 3.2, 9).lineTo(4.8, 7.4).stroke(weight) }
+    else if name == "phone" { p.rectangle(4, 1.6, 8, 12.8, 1.8).moveTo(7, 12).lineTo(9, 12).stroke(weight) }
+    else if name == "globe" { p.ellipse(8, 8, 6, 6).ellipse(8, 8, 2.6, 6).moveTo(2, 8).lineTo(14, 8).stroke(1.2) }
     else { assert(false, "unknown icon ${name}") }
-    gfx.pop()
 }

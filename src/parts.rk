@@ -67,7 +67,7 @@ class Tool extends Part {
         if this.tint >= 0 { color = this.tint }
         let size = match this.look.touch { true => 20.0, false => 16.0 }
         let left = match this.label == "" { true => (this.width - size) / 2, false => 8.0 }
-        look.icon(this.icon, floor(this.x + left), floor(this.y + (this.height - size) / 2), size, color)
+        this.look.icon(this.icon, floor(this.x + left), floor(this.y + (this.height - size) / 2), size, color)
         if this.label != "" { this.look.write(this.label, this.x + left + size + 6, this.y, this.height, c.text) }
         this.ring(box)
     }
@@ -84,7 +84,7 @@ class Finder extends Part {
         let c = this.look.colors
         gfx.roundedRect(this.x, this.y, this.width, this.height, 5, gfx.Color(match this.hovered { true => c.press, false => c.hover }))
         gfx.outline(this.x, this.y, this.width, this.height, 1, gfx.Color(c.line), 5)
-        look.icon("search", this.x + 9, floor(this.y + (this.height - 14) / 2), 14, c.muted)
+        this.look.icon("search", this.x + 9, floor(this.y + (this.height - 14) / 2), 14, c.muted)
         let keys = this.look.noteWidth(this.hint)
         this.look.write(this.look.cut(this.text, this.width - 60 - keys), this.x + 30, this.y, this.height, c.muted)
         this.look.note(this.hint, this.x + this.width - keys - 10, this.y, this.height, c.faint)
@@ -240,13 +240,13 @@ class FileTabs extends Part {
             } else if over { look.fill(box.x, box.y, box.w, box.h - 1, c.hover) }
             look.fill(box.x + box.w - 1, box.y, 1, box.h, c.line)
             let kind = picture(this.name(i), c)
-            look.icon(match last { true => "play", false => kind.icon }, box.x + 12, floor(box.y + (box.h - 14) / 2), 14, match last { true => match this.playing { true => c.good, false => c.muted }, false => kind.color })
+            this.look.icon(match last { true => "play", false => kind.icon }, box.x + 12, floor(box.y + (box.h - 14) / 2), 14, match last { true => match this.playing { true => c.good, false => c.muted }, false => kind.color })
             this.look.write(this.name(i), box.x + 33, box.y, box.h, match current || over { true => c.text, false => c.muted })
             let cross = this.crossOf(box)
             if this.over(cross) { gfx.roundedRect(cross.x, cross.y, cross.w, cross.h, 4, gfx.Color(c.press)) }
             let middle = Vec2(cross.x + cross.w / 2 - 7, floor(cross.y + cross.h / 2 - 7))
-            if !last && this.sheets[i].dirty() && !this.over(cross) { look.icon("dot", middle.x, middle.y, 14, c.text) }
-            else if current || over || this.look.touch { look.icon("close", middle.x, middle.y, 14, c.muted) }
+            if !last && this.sheets[i].dirty() && !this.over(cross) { this.look.icon("dot", middle.x, middle.y, 14, c.text) }
+            else if current || over || this.look.touch { this.look.icon("close", middle.x, middle.y, 14, c.muted) }
         }
         gfx.pop()
         if this.focused && this.count() > 0 { this.ring(this.boxOf(this.selected)) }
@@ -374,12 +374,12 @@ class FileTree extends Part {
             var color = c.muted
             if current { color = c.text }
             if entry.folder {
-                look.icon(match entry.open { true => "down", false => "right" }, x, floor(y + (row - 14) / 2), 14, c.faint)
-                look.icon(match entry.open { true => "folder open", false => "folder" }, x + 17, floor(y + (row - 15) / 2), 15, c.muted)
+                this.look.icon(match entry.open { true => "down", false => "right" }, x, floor(y + (row - 14) / 2), 14, c.faint)
+                this.look.icon(match entry.open { true => "folder open", false => "folder" }, x + 17, floor(y + (row - 15) / 2), 15, c.muted)
                 color = c.text
             } else {
                 let kind = picture(entry.name, c)
-                look.icon(kind.icon, x + 17, floor(y + (row - 14) / 2), 14, kind.color)
+                this.look.icon(kind.icon, x + 17, floor(y + (row - 14) / 2), 14, kind.color)
             }
             let badges = this.badges
             let wrong = badges(entry.path)
@@ -510,7 +510,7 @@ class NoteList extends Rows {
         let c = this.look.colors
         let note = this.notes[index]
         if this.over(box) { look.fill(box.x, box.y, box.w, box.h, c.hover) }
-        look.icon(match note.kind { 0 => "error", 1 => "warning", _ => "search" }, box.x + 14, floor(box.y + (box.h - 14) / 2), 14,
+        this.look.icon(match note.kind { 0 => "error", 1 => "warning", _ => "search" }, box.x + 14, floor(box.y + (box.h - 14) / 2), 14,
             match note.kind { 0 => c.error, 1 => c.warning, _ => c.faint })
         var file = note.path
         if strings.startsWith(file, this.root + "/") { file = substring(file, this.root.length + 1, file.length - this.root.length - 1) }
@@ -565,7 +565,7 @@ class Trail extends Part {
             let last = i == this.steps.length - 1
             this.look.note(this.steps[i], x, this.y, this.height, match last { true => c.muted, false => c.faint })
             x += this.look.noteWidth(this.steps[i]) + 4
-            if !last { look.icon("right", x, floor(this.y + (this.height - 12) / 2), 12, c.faint); x += 16 }
+            if !last { this.look.icon("right", x, floor(this.y + (this.height - 12) / 2), 12, c.faint); x += 16 }
         }
     }
 }
@@ -755,7 +755,7 @@ class Palette extends Part {
         let c = this.look.colors
         let box = this.frame()
         above(box, c)
-        look.icon("search", box.x + 13, box.y + 12, 14, c.muted)
+        this.look.icon("search", box.x + 13, box.y + 12, 14, c.muted)
         if this.field.value == "" { this.look.write(this.hint, box.x + 39, box.y, 38, c.faint) }
         look.fill(box.x + 1, box.y + 38, box.w - 2, 1, c.line)
         if this.found.length == 0 { this.look.write("Nothing found", box.x + 14, box.y + 42, this.row(), c.muted) }
@@ -766,7 +766,7 @@ class Palette extends Part {
             var x = box.x + 14
             if hit.icon != "" {
                 let kind = match hit.icon { "file" => picture(hit.name, c), _ => Picture(hit.icon, c.muted) }
-                look.icon(kind.icon, x, floor(y + (this.row() - 14) / 2), 14, kind.color)
+                this.look.icon(kind.icon, x, floor(y + (this.row() - 14) / 2), 14, kind.color)
                 x += 22
             }
             this.look.write(hit.name, x, y, this.row(), c.text)
@@ -891,9 +891,9 @@ class Menu extends Part {
             let item = this.items[i]
             if item.split && i > this.first { look.fill(box.x + 10, area.y - 5, box.w - 20, 1, c.line) }
             if i == this.index { gfx.roundedRect(area.x, area.y, area.w, area.h, 4, gfx.Color(c.press)) }
-            if item.checked { look.icon("check", area.x + 8, area.y + (area.h - 14) / 2, 14, c.accent) }
+            if item.checked { this.look.icon("check", area.x + 8, area.y + (area.h - 14) / 2, 14, c.accent) }
             this.look.write(item.name, area.x + 10 + gutter, area.y, area.h, match item.enabled { true => c.text, false => c.faint })
-            if item.keys == "✓" { look.icon("check", area.x + area.w - 24, area.y + (area.h - 14) / 2, 14, c.accent); continue }
+            if item.keys == "✓" { this.look.icon("check", area.x + area.w - 24, area.y + (area.h - 14) / 2, 14, c.accent); continue }
             this.look.note(item.keys, area.x + area.w - 10 - this.look.noteWidth(item.keys), area.y, area.h, c.faint)
         }
         if this.count() < this.items.length {

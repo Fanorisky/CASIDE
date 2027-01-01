@@ -516,7 +516,7 @@ class Pages extends fields.Panel {
             var name = "Page"
             if elements.length == 1 { icon = canvas.iconOf(elements[0].tag); name = "<${elements[0].tag}>" }
             if elements.length > 1 { icon = "column"; name = "${elements.length} elements" }
-            look.icon(icon, this.x + 14, this.y + 11, 14, c.accent)
+            this.look.icon(icon, this.x + 14, this.y + 11, 14, c.accent)
             this.look.write(name, this.x + 36, this.y, this.head - 1, c.text)
             let place = match elements.length { 0 => b.name, 1 => "Line ${elements[0].line}", _ => "" }
             this.look.note(this.look.cutNote(place, this.width - 160), this.x + this.width - 14 - this.look.noteWidth(this.look.cutNote(place, this.width - 160)), this.y, this.head - 1, c.faint)

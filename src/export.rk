@@ -587,7 +587,7 @@ class Exporter extends parts.Part {
         this.look.write(this.look.cut("Export ${this.name()}", room - 40), left, box.y + 14, 22, c.text)
         let cross = this.cross()
         if cross.contains(mouseX(), mouseY()) { gfx.roundedRect(cross.x, cross.y, cross.w, cross.h, 4, gfx.Color(c.press)) }
-        look.icon("close", cross.x + 6, cross.y + 6, 14, c.muted)
+        this.look.icon("close", cross.x + 6, cross.y + 6, 14, c.muted)
         let kind = this.kinds[this.chosen]
         let list = this.buttons()
         this.drawButtons(list, true)
@@ -610,7 +610,7 @@ class Exporter extends parts.Part {
                 let on = i == this.chosen
                 gfx.roundedRect(area.x, area.y, area.w, area.h, 6, gfx.Color(match on || over { true => c.hover, false => c.raised }))
                 gfx.outline(area.x, area.y, area.w, area.h, match on { true => 1.5, false => 1.0 }, gfx.Color(match on { true => c.mark, false => c.line }), 6)
-                look.icon(this.kinds[i].icon, area.x + 16, area.y + 19, 20, match on { true => c.text, false => c.muted })
+                this.look.icon(this.kinds[i].icon, area.x + 16, area.y + 19, 20, match on { true => c.text, false => c.muted })
                 let state = this.state(this.kinds[i])
                 this.look.write(list[i].name, area.x + 50, area.y + 9, 20, c.text)
                 this.look.note(state.0, area.x + 50, area.y + 29, 20, state.1)
@@ -659,11 +659,11 @@ class Exporter extends parts.Part {
             let from = max(0, at * (room + long) - long)
             gfx.rectangle(left + from, y + 52, min(room, at * (room + long)) - from, 2, gfx.Color(c.mark))
         } else if this.phase == "done" {
-            look.icon("check", left, y + 4, 16, c.good)
+            this.look.icon("check", left, y + 4, 16, c.good)
             this.look.write("Exported, ${sizeText(this.size)}", left + 26, y, 24, c.text)
             this.look.note(match this.chosen { 2 => match this.way { 0 => "Connect a phone with USB debugging, or copy the file to it.", 1 => "Players open the file on their phone. Keep your key: every update needs it.", _ => "Upload it in the Play Console. Keep your key: every update needs it." }, 1 => "Open it through a web server. Browsers do not load games from files.", _ => "Give players the whole folder. They start ${this.name()} in it." }, left + 26, y + 24, 20, c.muted)
         } else {
-            look.icon("error", left, y + 4, 16, c.error)
+            this.look.icon("error", left, y + 4, 16, c.error)
             this.look.write("Export failed", left + 26, y, 24, c.text)
             this.look.note(this.look.cutNote(this.fault, room - 26), left + 26, y + 24, 20, c.muted)
         }
