@@ -124,6 +124,8 @@ class Sheet {
     var stored: Int = 0
     // When the file changed last as far as this window knows.
     var modified: Int = 0
+    // What the file holds as far as this window knows. Shared folders of phones change times for no reason.
+    var content: String = ""
     // The version that the language service has.
     var told: Int = -1
     // A level that is edited as a picture. Its text follows when someone needs it.

@@ -10,6 +10,7 @@ import env
 import export
 import fs
 import game
+import game.android as android
 import game.display as display
 import game.graphics as gfx
 import game.input as input
@@ -114,6 +115,11 @@ class Shell extends App {
     private var messageShown: Float = 0
     // How much of the drawer and the panel of a phone is out.
     private var drawerOut: Float = 0
+    // The folder for projects that other apps of a phone see too, once CASIDE may use it.
+    private var shared: String = ""
+    private var locked: Bool = false
+    private var askedFiles: Bool = false
+    private var gathered: [String] = []
     private var sheetOut: Float = 0
     private var messageBad: Bool = false
 
@@ -326,9 +332,84 @@ class Shell extends App {
     }
     // Where the projects of a phone are.
     private fn shelf() -> String {
+        if this.shared != "" && disk.isFolder(this.shared) { return this.shared }
+        return this.inner()
+    }
+    private fn inner() -> String {
         let folder = path.join(save.directory("caside"), "projects")
         _ = fs.createDirs(folder)
         return folder
+    }
+    private fn askForFiles() {
+        this.ask.open("Keep projects where you can find them?", "They go into the folder CASIDE of the phone", [
+            parts.Choice("Allow", fn(text: String) { _ = android.call("storage", "ask", "") }), parts.Choice("Not now", fn(text: String) {})])
+        this.root.focus.focus(this.ask)
+    }
+    private fn heedFiles() {
+        for message in android.messages("storage") {
+            this.locked = !strings.startsWith(message, "open ")
+            if message == "none" { this.say("Allow access to all files for CASIDE in the settings of the phone", true) }
+            if !strings.startsWith(message, "open ") { this.shared = ""; continue }
+            let folder = path.join(substring(message, 5, message.length - 5), "CASIDE")
+            match fs.createDirs(folder) {
+                Ok(_) => { this.shared = folder; this.gather() }
+                Err(text) => { this.say("Cannot use ${folder}: ${text}", true) }
+            }
+        }
+        if this.locked && !this.askedFiles {
+            for cover in this.covers() { if cover.visible { return } }
+            this.askedFiles = true
+            this.keepPreferences()
+            this.askForFiles()
+        }
+    }
+    // Copies the projects from the folder that only CASIDE sees. The old ones stay there.
+    private fn gather() {
+        let inner = this.inner()
+        let names = match fs.list(inner) { Ok(list) => list, Err(_) => [] }
+        let open = this.project
+        var next = ""
+        var count = 0
+        for name in names {
+            let from = path.join(inner, name)
+            let to = path.join(this.shared, name)
+            if collections.filter(this.gathered, fn(item: String) -> Bool { return item == name }).length > 0 || !disk.isFolder(from) || disk.exists(to) { continue }
+            if from == open { this.keep() }
+            match disk.duplicate(from, to) {
+                Ok(_) => {
+                    this.gathered.push(name)
+                    this.moveRecord(from, to)
+                    for i in 0..this.recent.length { if this.recent[i] == from { this.recent[i] = to } }
+                    if from == open { next = to }
+                    count += 1
+                }
+                Err(text) => { this.say("Cannot copy ${name}: ${text}", true); return }
+            }
+        }
+        if next != "" { this.openProject(next); this.recent = collections.filter(this.recent, fn(item: String) -> Bool { return item != open }) }
+        this.keepPreferences()
+        if this.project == "" { this.greet() }
+        if count > 0 { this.say("Your projects are in ${this.shared}") }
+    }
+    // What CASIDE knows about a project, such as text that is not saved, for its new place.
+    private fn moveRecord(from: String, to: String) {
+        let old = this.recordOf(from)
+        let data = this.recordOf(to)
+        let known = old.load()
+        if known { _ = fs.writeText(this.recordFile(to), old.encode()) }
+        if known && data.load() {
+            for count in [("path", data.getInt("count", 0)), ("loose", data.getInt("loose", 0))] {
+                for i in 0..count.1 {
+                    let key = "${count.0}_${i}"
+                    data.setString(key, moved(data.getString(key, ""), from, to))
+                }
+            }
+            data.setString("stops", strings.replace(data.getString("stops", ""), "\t" + from + "/", "\t" + to + "/"))
+            data.setString("export", moved(data.getString("export", path.join(to, "out")), from, to))
+            _ = data.save()
+        }
+        old.close()
+        data.close()
     }
     // Ends everything that belongs to the project. Text that is not saved comes back with it.
     private fn leave() {
@@ -452,6 +533,7 @@ class Shell extends App {
             Ok(content) => {
                 let document = code.Document(content, code.languageOf(file))
                 this.sheets.push(parts.Sheet(path.name(file), file, document, document.version, disk.changed(file)))
+                this.sheets[this.sheets.length - 1].content = content
                 this.picture(this.sheets[this.sheets.length - 1])
                 if this.studio.knows(file) { this.studio.open(this.sheets[this.sheets.length - 1]) }
                 return true
@@ -466,6 +548,7 @@ class Shell extends App {
             Ok(content) => {
                 let document = code.Document(content, code.languageOf(file))
                 let made = parts.Sheet(path.name(file), file, document, document.version, disk.changed(file))
+                made.content = content
                 this.loose.push(made)
                 return [made]
             }
@@ -659,6 +742,7 @@ class Shell extends App {
             Ok(modified) => {
                 sheet.modified = modified
                 sheet.stored = sheet.document.version
+                sheet.content = sheet.document.text()
                 this.saved += 1
                 this.settle(sheet)
                 if this.session.stops.contains(sheet.path) { this.session.send(sheet.path, false) }
@@ -684,9 +768,11 @@ class Shell extends App {
             if sheet.image != 0 { match level.pictureOf(sheet.path) { Ok(picture) => { sheet.image = picture.texture() }, Err(_) => {} } continue }
             match fs.readText(sheet.path) {
                 Ok(content) => {
+                    if content == sheet.content { continue }
+                    if this.ask.visible && sheet.dirty() { sheet.modified = -2; continue }
+                    sheet.content = content
                     if content == sheet.document.text() { sheet.stored = sheet.document.version; continue }
                     if !sheet.dirty() { this.reload(sheet, content); continue }
-                    if this.ask.visible { sheet.modified = -2; continue }
                     this.ask.open("${sheet.name} changed outside of CASIDE", "Your changes are not saved yet.", [
                         parts.Choice("Keep mine", fn(text: String) {}),
                         parts.Choice("Load the file", fn(text: String) { this.reload(sheet, content) })
@@ -1616,6 +1702,10 @@ class Shell extends App {
                 entry("Keyboard shortcuts", "F1", true, fn() { this.shortcuts() }),
                 entry("About CASIDE", "", true, fn() { this.about() })])
         ]
+        if this.locked {
+            let hits = list[0].hits
+            hits.push(entry("Keep projects in the files of the phone…", "", true, fn() { this.askForFiles() }, true))
+        }
         return list
     }
     private fn levelled() -> Bool { for sheet in this.here() { return strings.endsWith(sheet.path, ".tmj") || strings.endsWith(sheet.path, ".ldtk") } return false }
@@ -1692,13 +1782,18 @@ class Shell extends App {
             data.setFloat("panel", this.panelHeight)
             data.setBool("sideShown", this.sideShown)
             data.setBool("panelShown", this.panelShown)
+            data.setBool("askedFiles", this.askedFiles)
+            data.setString("gathered", strings.join(this.gathered, "\n"))
             _ = data.save()
         }
     }
-    private fn record() -> save.SaveData {
-        let name = match bytes.encodeUtf8(this.project) { Ok(data) => encoding.hex(crypto.sha256(data)), Err(_) => "none" }
-        return save.SaveData("caside", "project_" + substring(name, 0, int(min(24, name.length))))
+    private fn record() -> save.SaveData { return this.recordOf(this.project) }
+    private fn recordName(project: String) -> String {
+        let name = match bytes.encodeUtf8(project) { Ok(data) => encoding.hex(crypto.sha256(data)), Err(_) => "none" }
+        return "project_" + substring(name, 0, int(min(24, name.length)))
     }
+    private fn recordOf(project: String) -> save.SaveData { return save.SaveData("caside", this.recordName(project)) }
+    private fn recordFile(project: String) -> String { return path.join(save.directory("caside"), this.recordName(project) + ".json") }
     // Text that is not saved yet also stays, so closing the window never loses it.
     private fn keep() {
         if this.project == "" { return }
@@ -1831,6 +1926,8 @@ class Shell extends App {
             this.panelHeight = data.getFloat("panel", 196)
             this.sideShown = data.getBool("sideShown", true)
             this.panelShown = data.getBool("panelShown", false)
+            this.askedFiles = data.getBool("askedFiles", false)
+            this.gathered = strings.split(data.getString("gathered", ""), "\n")
         }
         if setting("CASIDE_THEME") != "" { this.bright = setting("CASIDE_THEME") == "light" }
         gfx.windowZoom(this.zoom)
@@ -2346,6 +2443,7 @@ class Shell extends App {
             this.standing = []
             for sheet in this.here() { if sheet.path == frame.file { this.area.goTo(frame.line, frame.column) } }
         }
+        this.heedFiles()
         this.quiet += dt
         this.checked += dt
         this.service.poll()
@@ -2641,6 +2739,10 @@ private fn shorten(text: String) -> String {
     let line = strings.replace(text, "\n", " ")
     if line.length <= 64 { return line }
     return substring(line, 0, 63) + "…"
+}
+private fn moved(file: String, from: String, to: String) -> String {
+    if file == from || strings.startsWith(file, from + "/") { return to + substring(file, from.length, file.length - from.length) }
+    return file
 }
 private fn normalSize() -> Float { return match system.mobile() { true => 0.75, false => 1.0 } }
 private fn zoomName() -> String { return match system.mobile() { true => "phoneZoom", false => "zoom" } }

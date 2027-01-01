@@ -58,6 +58,25 @@ fn store(file: String, text: String) -> core.Result<Int, String> {
     }
 }
 
+// Copies a folder under a name of its own first, so that the new one is never half there.
+fn duplicate(folder: String, target: String) -> core.Result<Bool, String> {
+    let next = target + ".caside-new"
+    if exists(next) { match erase(next) { Ok(_) => {}, Err(message) => { return Err(message) } } }
+    match copyAll(folder, next) { Ok(_) => {}, Err(message) => { _ = erase(next); return Err(message) } }
+    return fs.rename(next, target)
+}
+private fn copyAll(from: String, to: String) -> core.Result<Bool, String> {
+    if !isFolder(from) { return fs.copy(from, to) }
+    match fs.createDirs(to) { Ok(_) => {}, Err(message) => { return Err(message) } }
+    match fs.list(from) {
+        Ok(names) => {
+            for name in names { match copyAll(path.join(from, name), path.join(to, name)) { Ok(_) => {}, Err(message) => { return Err(message) } } }
+        }
+        Err(message) => { return Err(message) }
+    }
+    return Ok(true)
+}
+
 // Deletes a file or a folder with its content. Links are deleted, not what they point to.
 fn erase(file: String) -> core.Result<Bool, String> {
     match fs.remove(file) { Ok(gone) => { return Ok(gone) }, Err(_) => {} }
@@ -154,4 +173,16 @@ test "failed save keeps the file" {
     _ = erase(file + ".caside-new")
     assert(match store(file, "two") { Ok(_) => true, Err(_) => false } && match fs.readText(file) { Ok(text) => text == "two", Err(_) => false }, "saved")
     assert(match erase(folder) { Ok(_) => true, Err(_) => false } && !exists(folder), "erased")
+}
+test "a folder arrives whole" {
+    let folder = path.join(match env.get("TMPDIR") { Some(value) => value, None => "/tmp" }, "caside-copy-${time.unixMillis()}")
+    _ = erase(folder)
+    _ = fs.createDirs(path.join(folder, "from/src"))
+    _ = fs.writeText(path.join(folder, "from/src/main.rk"), "one")
+    _ = fs.createDirs(path.join(folder, "to.caside-new/half"))
+    let to = path.join(folder, "to")
+    assert(match duplicate(path.join(folder, "from"), to) { Ok(_) => true, Err(_) => false }, "copied")
+    assert(read(path.join(to, "src/main.rk")) == "one" && exists(path.join(folder, "from/src/main.rk")), "both are there")
+    assert(!exists(path.join(to, "half")) && !exists(to + ".caside-new"), "nothing is left of an old try")
+    _ = erase(folder)
 }

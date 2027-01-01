@@ -4,6 +4,12 @@
   "entry": "src/main.rk",
   "dependencies": { "panels": "../CastrelEngine/examples/panels" },
   "platforms": {
-    "android": { "label": "CASIDE", "orientation": "any", "compiler": true }
+    "android": {
+      "label": "CASIDE",
+      "orientation": "any",
+      "compiler": true,
+      "permissions": ["MANAGE_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE"],
+      "bridges": { "storage": "org.castrel.caside.Storage" }
+    }
   }
 }
