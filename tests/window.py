@@ -36,6 +36,14 @@ class Window:
             if isinstance(step, int):
                 at += step
                 continue
+            if isinstance(step, tuple):
+                # A finger that stays for a number of frames.
+                lines.append(f"{at} {step[0]}")
+                at += step[1]
+                if len(step) < 3:
+                    lines.append(f"{at}")
+                    at += 1
+                continue
             lines.append(f"{at} {step}")
             if held and "mouse1" in step:
                 at += 2
@@ -705,6 +713,33 @@ fn main() { run(Demo(), 320, 180, "Preview", 2) }
     assert image.getpixel((200, 530)) == (240, 28, 92)
 
 
+def marks_lines_on_a_phone(w):
+    """A tap beside a line number sets a breakpoint and another one removes it."""
+    w.environment["CASIDE_SIZE"] = "phone"
+    w.play(60, *click("mouse=20,122"), 60)
+    assert stops(w) == [2], w.session()
+    w.play(60, *click("mouse=20,122"), 60)
+    assert stops(w) == [], w.session()
+
+
+def waits_for_the_finger(w):
+    """A finger clicks when it goes up. Staying for the hint or sliding away does nothing."""
+    played(w)
+    w.environment["CASIDE_SIZE"] = "phone"
+    run, side, text, off = (f"touch0={at} mouse={at} mouse1" for at in ("587,22", "25,22", "600,250", "400,200"))
+    w.play(60, (run, 60), 200)
+    w.play(60, (run, 5, "on"), (off, 5), 200)
+    assert not (w.project / "log").exists(), log(w)
+    # The drawer covers the text, and a tap beside it only closes the drawer.
+    w.play(60, (side, 4), 30, (text, 4), 30, "text=no", "ctrl s", 10)
+    assert w.main.read_text() == PLAYED
+    w.play(60, (side, 4), 30, (text, 4), 30, (text, 4), 30, "text=//", "ctrl s", 10)
+    assert "//" in w.main.read_text()
+    w.main.write_text(PLAYED)
+    w.play(60, (run, 5), 220)
+    assert "start 0" in log(w), log(w)
+
+
 def shows_games_in_a_tab(w):
     """The game takes all keys until Shift Esc, and those keys change no file."""
     played(w)
@@ -1197,7 +1232,7 @@ def run(test):
             return f"{test.__name__}:{error.__traceback__.tb_next.tb_lineno}: {error!r}"[:600]
 
 
-tests = [compact_preview, preview_settings, reloads_legacy_module, legacy_sources, prefers_rk, project_entry, shows_where_time_goes, changes_names, keeps_open_files_open, refuses_names, lists_uses, exports_for_linux, keeps_the_last_export, saves_before_exports, stops_exports, names_missing_tools, exports_for_the_web, exports_for_android, makes_keys, signs_releases, fits_low_windows, runs_menus, closes_the_side, changes_sizes_without_selecting, changes_the_game_without_selecting, keeps_room_for_files, returns_to_the_start, sorts_tabs, returns_to_games, shows_games_in_a_tab, shows_games_beside_the_files, survives_broken_games, looks_like_the_game, keeps_pages, changes_one_attribute, moves_elements, adds_elements, changes_styles, starts_pages, joins_text_and_picture, keeps_unsaved_pages, opens_broken_pages, changes_files_beside_brackets, survives_empty_lists, changes_found_text, keeps_the_palette_open, edits_lines, erases_where_the_cursor_is, switches_files, goes_back, finds_again, saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
+tests = [compact_preview, waits_for_the_finger, marks_lines_on_a_phone, preview_settings, reloads_legacy_module, legacy_sources, prefers_rk, project_entry, shows_where_time_goes, changes_names, keeps_open_files_open, refuses_names, lists_uses, exports_for_linux, keeps_the_last_export, saves_before_exports, stops_exports, names_missing_tools, exports_for_the_web, exports_for_android, makes_keys, signs_releases, fits_low_windows, runs_menus, closes_the_side, changes_sizes_without_selecting, changes_the_game_without_selecting, keeps_room_for_files, returns_to_the_start, sorts_tabs, returns_to_games, shows_games_in_a_tab, shows_games_beside_the_files, survives_broken_games, looks_like_the_game, keeps_pages, changes_one_attribute, moves_elements, adds_elements, changes_styles, starts_pages, joins_text_and_picture, keeps_unsaved_pages, opens_broken_pages, changes_files_beside_brackets, survives_empty_lists, changes_found_text, keeps_the_palette_open, edits_lines, erases_where_the_cursor_is, switches_files, goes_back, finds_again, saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
          pauses_programs, debugs_new_code, stops_programs, completes, completes_locals, completes_broken_files, completes_imports, completes_overrides, completes_loosely, completes_with_the_mouse, marks_shaders, marks_tables, marks_pages, copies_from_broken_pages, finds_templates, completes_shaders, formats, jumps, paints, fills_and_undoes, places_things, moves_and_edits_things, types_fast, makes_levels, switches_to_text, keeps_unsaved_levels]
 wanted = sys.argv[2:]
 with concurrent.futures.ThreadPoolExecutor(4) as pool:

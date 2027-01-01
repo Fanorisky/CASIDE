@@ -4,6 +4,7 @@ import bytes
 import collections
 import core
 import game.events as events
+import game.system as system
 import json
 import process
 import strings
@@ -58,6 +59,13 @@ class Span { var file: String; var line: Int; var from: Int; var to: Int }
 class Call { var text: String; var parts: [(Int, Int)]; var now: Int }
 class Name { var name: String; var owner: String; var line: Int; var column: Int }
 
+// Android before 14 cannot start a program in a folder, so the shell goes there first.
+fn begin(tool: String, args: [String], folder: String) -> core.Result<process.Process, String> {
+    if !system.mobile() { return process.start(tool, args, folder) }
+    let all = ["-c", "cd \"$0\" && exec \"$@\"", folder, tool]
+    for arg in args { all.push(arg) }
+    return process.start("/system/bin/sh", all)
+}
 fn at(value: json.Value, key: String) -> json.Value {
     return match value { Object(fields) => fields.get(key) ?? json.Value.Null, _ => json.Value.Null }
 }
@@ -152,7 +160,7 @@ class Service {
         this.stop()
         this.tool = tool
         this.root = root
-        match process.start(tool, ["lsp"], root) {
+        match begin(tool, ["lsp"], root) {
             Ok(program) => { this.program = [program]; this.state = "starting" }
             Err(message) => { this.state = "missing"; this.problem = message; return }
         }
@@ -413,7 +421,7 @@ class Runner {
     fn running() -> Bool { return this.program.length > 0 }
     fn start(tool: String, args: [String], folder: String) -> core.Result<Bool, String> {
         this.stop()
-        match process.start(tool, args, folder) {
+        match begin(tool, args, folder) {
             Ok(program) => { this.program = [program]; return Ok(true) }
             Err(message) => { return Err(message) }
         }

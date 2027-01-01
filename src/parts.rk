@@ -6,6 +6,7 @@ import game
 import game.events as events
 import game.graphics as gfx
 import game.input as input
+import game.touch as touches
 import game.ui as ui
 import game.ui.code as code
 import level
@@ -15,9 +16,11 @@ import strings
 class Part extends ui.Control {
     var look: look.Look
     private var keyed: Bool = false
+    // Lies above the shade of the drawer.
+    var aloft: Bool = false
     constructor(style: look.Look) { super(); this.look = style }
     protected override fn staysInside() -> Bool { return true }
-    override fn hit(px: Float, py: Float) -> Bool { return super.hit(px, py) && (this.modal || !this.look.gripped(px, py)) }
+    override fn hit(px: Float, py: Float) -> Bool { return super.hit(px, py) && (this.modal || !this.look.gripped(px, py) && (this.aloft || !this.look.shaded(py))) }
     override fn focusEntered() { this.keyed = true }
     // The ring for people who use the keyboard. A click shows none.
     protected fn ring(box: Box) {
@@ -36,6 +39,7 @@ class Tool extends Part {
     // What it does, shown after a moment.
     var hint: String = ""
     private var still: Float = 0
+    private var before: Float = 0
     var clicked: events.Signal<Bool> = events.Signal<Bool>()
     constructor(style: look.Look, icon: String, label: String = "", tint: Int = -1) {
         super(style)
@@ -48,15 +52,22 @@ class Tool extends Part {
         if this.label == "" { return height }
         return 30 + this.look.width(this.label) + 8
     }
-    override fn activate() { this.clicked.emit(true) }
-    override fn update() { super.update(); this.still = match this.hovered && !down("mouse1") { true => this.still + delta(), false => 0.0 } }
+    // A finger that stayed for the hint does not click.
+    override fn activate() { if !this.look.touch || max(this.still, this.before) < 0.5 { this.clicked.emit(true) } }
+    override fn update() {
+        super.update()
+        this.before = this.still
+        this.still = match this.hovered && down("mouse1") == (touches.count() > 0) { true => this.still + delta(), false => 0.0 }
+    }
     fn drawHint() {
-        if this.hint == "" || this.still < 0.5 || !this.visible || this.look.touch { return }
+        if this.hint == "" || this.still < 0.5 || !this.visible { return }
         let c = this.look.colors
-        let wide = this.look.noteWidth(this.hint) + 18
-        let box = Box(clamp(floor(this.x + (this.width - wide) / 2), 4, max(4, canvasWidth() - wide - 4)), this.y + this.height + 5, wide, 24)
+        // Shortcuts say nothing on a phone.
+        let hint = match this.look.touch { true => strings.split(this.hint, " (")[0], false => this.hint }
+        let wide = this.look.noteWidth(hint) + 18
+        let box = Box(clamp(floor(this.x + (this.width - wide) / 2), 4, max(4, canvasWidth() - wide - 4)), this.y + this.height + match this.look.touch { true => 16.0, false => 5.0 }, wide, 24)
         above(box, c)
-        this.look.note(this.hint, box.x + 9, box.y, 24, c.text)
+        this.look.note(hint, box.x + 9, box.y, 24, c.text)
     }
     override fn draw() {
         let c = this.look.colors
@@ -788,6 +799,7 @@ class Menu extends Part {
     // The window it was opened in. What it belongs to moves with the size.
     private var openWidth: Float = 0
     private var openHeight: Float = 0
+    private var pulledAt: Float = 0
     private var atX: Float = 0
     private var atY: Float = 0
     private var waiting: Bool = false
@@ -879,7 +891,13 @@ class Menu extends Part {
         this.atY = mouseY()
         // The press that opened it does not choose.
         if this.waiting { if !down("mouse1") && !down("mouse3") { this.waiting = false } return }
-        if pressed("mouse1") || pressed("mouse3") { this.take(this.under()) }
+        if this.look.touch && down("mouse1") {
+            if pressed("mouse1") { this.pulledAt = mouseY() }
+            let tall = this.boxOf(this.first).h
+            while mouseY() - this.pulledAt > tall && this.first > 0 { this.first -= 1; this.pulledAt += tall }
+            while this.pulledAt - mouseY() > tall && this.first + this.count() < this.items.length { this.first += 1; this.pulledAt -= tall }
+        }
+        if this.look.tapped || pressed("mouse3") { this.take(this.under()) }
     }
     override fn draw() {
         let c = this.look.colors
@@ -955,9 +973,11 @@ class Ask extends Part {
         this.field.select(0, match strings.lastIndexOf(value, ".") { Some(at) => at, None => value.length })
     }
     private fn high() -> Float { return match this.look.touch { true => 40.0, false => 30.0 } }
+    // The keyboard of a phone leaves no room for the second line.
+    private fn telling() -> Bool { return this.text != "" && (!this.field.visible || this.height >= 190) }
     private fn frame() -> Box {
         var tall = 34 + this.high() + 30
-        if this.text != "" { tall += 24 }
+        if this.telling() { tall += 24 }
         if this.field.visible { tall += 44 }
         return centered(Box(this.x, this.y, this.width, this.height), 440, tall)
     }
@@ -982,7 +1002,7 @@ class Ask extends Part {
         if pressed("escape") { this.visible = false; this.closed.emit(true); return }
         if pressed("enter") && !(this.field.visible && this.field.focused) { this.use(0); return }
         if this.waiting { this.waiting = down("mouse1"); return }
-        if !pressed("mouse1") { return }
+        if !this.look.tapped { return }
         for i in 0..this.choices.length { if this.boxOf(i).contains(mouseX(), mouseY()) { this.use(i); return } }
     }
     override fn draw() {
@@ -991,7 +1011,7 @@ class Ask extends Part {
         let box = this.frame()
         above(box, c)
         this.look.write(this.look.cut(this.title, box.w - 36), box.x + 18, box.y + 14, 20, c.text)
-        if this.text != "" { this.look.note(this.look.cut(this.text, box.w - 36), box.x + 18, box.y + 38, 20, c.muted) }
+        if this.telling() { this.look.note(this.look.cut(this.text, box.w - 36), box.x + 18, box.y + 38, 20, c.muted) }
         if this.field.visible {
             gfx.roundedRect(this.field.x - 4, this.field.y, this.field.width + 8, this.field.height, 4, gfx.Color(c.page))
             gfx.outline(this.field.x - 4, this.field.y, this.field.width + 8, this.field.height, 1, gfx.Color(c.mark), 4)
@@ -1160,6 +1180,7 @@ class CodePage extends code.CodeArea {
     // The line is a caller of the one where the program stands.
     var calling: Bool = false
     var stopped: events.Signal<Int> = events.Signal<Int>()
+    private var pointed: Int = -1
     private var still: Float = 0
     private var typing: String = ""
     private var lastX: Float = 0
@@ -1186,9 +1207,9 @@ class CodePage extends code.CodeArea {
         let pair = this.brackets()
         if pair.length == 2 { this.goTo(pair[1].line, pair[1].column) }
     }
-    override fn hit(px: Float, py: Float) -> Bool { return super.hit(px, py) && !this.look.gripped(px, py) }
+    override fn hit(px: Float, py: Float) -> Bool { return super.hit(px, py) && !this.look.gripped(px, py) && !this.look.shaded(py) }
     override fn gutter() -> Float { return super.gutter() + 14 }
-    private fn beside(x: Float) -> Bool { return !this.look.touch && x < this.x + this.gutter() - 4 }
+    private fn beside(x: Float) -> Bool { return x < this.x + this.gutter() - 4 }
     private fn lineAt(y: Float) -> Int {
         let line = this.placeAt(this.x + this.gutter(), y).line
         let box = this.boxAt(code.Place(line, 0))
@@ -1197,9 +1218,13 @@ class CodePage extends code.CodeArea {
     override fn pointerClick(x: Float, y: Float) {
         if !this.beside(x) { super.pointerClick(x, y); return }
         this.suggest([])
-        if this.lineAt(y) >= 0 { this.stopped.emit(this.lineAt(y)) }
+        this.pointed = this.lineAt(y)
     }
     override fn update() {
+        if this.pointed >= 0 {
+            if this.look.tapped { this.stopped.emit(this.pointed) }
+            if this.look.tapped || !down("mouse1") { this.pointed = -1 }
+        }
         if this.called != "" && !this.suggesting() && this.focused && pressed("escape") { this.called = ""; input.claim("escape") }
         super.update()
         let control = input.modifier("ctrl") || input.modifier("gui")

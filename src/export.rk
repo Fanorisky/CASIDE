@@ -531,7 +531,7 @@ class Exporter extends parts.Part {
         }
         if this.typing() {
             for i in 0..list.length { for field in list[i].field { if field.focused { this.current = i } } }
-            if !pressed("mouse1") { return }
+            if !this.look.tapped { return }
         }
         if pressed("right") { this.chosen = int(min(this.kinds.length - 1, this.chosen + 1)) }
         if pressed("left") { this.chosen = int(max(0, this.chosen - 1)) }
@@ -542,7 +542,7 @@ class Exporter extends parts.Part {
         }
         // The press that opened it does nothing here.
         if this.waiting { this.waiting = down("mouse1"); return }
-        if !pressed("mouse1") { return }
+        if !this.look.tapped { return }
         this.current = -1
         if this.cross().contains(mouseX(), mouseY()) || !this.frame().contains(mouseX(), mouseY()) { this.hide(); return }
         for button in list {

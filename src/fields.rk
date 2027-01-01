@@ -347,7 +347,7 @@ class Panel extends parts.Part {
     }
     private fn point() {
         let right = pressed("mouse3")
-        if !this.hovered || !pressed("mouse1") && !right || mouseY() < this.y + this.head { return }
+        if !this.hovered || !this.look.tapped && !right || mouseY() < this.y + this.head { return }
         var y = this.y + this.head + 4 - this.scroll
         for i in 0..this.rows.length {
             let row = this.rows[i]
@@ -619,11 +619,13 @@ class Picker extends parts.Part {
         let box = this.frame()
         let plane = this.field2(box)
         if pressed("mouse1") {
-            if !box.contains(mouseX(), mouseY()) { this.close(); return }
             if plane.contains(mouseX(), mouseY()) { this.gripped = "plane" }
             else if Box(plane.x, plane.y + 138, 220, 14).contains(mouseX(), mouseY()) { this.gripped = "hue" }
             else if Box(plane.x, plane.y + 160, 220, 14).contains(mouseX(), mouseY()) { this.gripped = "alpha" }
-            else if mouseY() > box.y + 234 {
+        }
+        if this.look.tapped && this.gripped == "" {
+            if !box.contains(mouseX(), mouseY()) { this.close(); return }
+            if mouseY() > box.y + 234 {
                 let index = this.first + int(floor((mouseY() - box.y - 234) / 24))
                 if index < this.names.length { this.give(this.names[index].value); this.close() }
                 return

@@ -1,6 +1,7 @@
 namespace look
 import game
 import game.graphics as gfx
+import game.touch as touches
 import game.text as fonts
 import math
 import collections
@@ -56,6 +57,26 @@ class Look {
     // The lines that change sizes. What lies below them does not get their clicks.
     var grips: [fn(Float, Float) -> Bool] = []
 
+    // A click: the press of a mouse, or a finger that went up again where it came down.
+    var tapped: Bool = false
+    // Below this line lies the drawer of a phone, which takes every touch. -1 without one.
+    var shade: Float = -1
+    private var finger: Bool = false
+    private var fromX: Float = 0
+    private var fromY: Float = 0
+    fn watch() {
+        this.tapped = false
+        if pressed("mouse1") {
+            this.finger = touches.count() > 0
+            this.fromX = mouseX()
+            this.fromY = mouseY()
+            this.tapped = !this.finger
+        }
+        if !this.finger { return }
+        if abs(mouseX() - this.fromX) > 10 || abs(mouseY() - this.fromY) > 10 { this.finger = false }
+        else if !down("mouse1") { this.finger = false; this.tapped = true }
+    }
+    fn shaded(y: Float) -> Bool { return this.shade >= 0 && y >= this.shade }
     fn gripped(x: Float, y: Float) -> Bool { for grip in this.grips { if grip(x, y) { return true } } return false }
 
     private var icons: collections.Map<String, [Shape]> = collections.Map<String, [Shape]>()

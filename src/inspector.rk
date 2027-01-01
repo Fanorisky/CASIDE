@@ -347,16 +347,19 @@ class Inspector extends parts.Part {
     }
     private fn point(desk: stage.Desk) {
         if this.fromColumn >= 0 { this.choose(desk); return }
-        if !this.hovered || !pressed("mouse1") && !pressed("mouse3") { return }
+        if !this.hovered || !pressed("mouse1") && !this.look.tapped && !pressed("mouse3") { return }
         var y = this.y + 4 - this.scroll
         for i in 0..this.rows.length {
             let row = this.rows[i]
             let area = Box(this.x, y, this.width, row.tall)
             if !area.contains(mouseX(), mouseY()) { y += row.tall; continue }
+            // Tiles are chosen by pulling, everything else by a click.
+            let clicked = match row.kind == PALETTE { true => pressed("mouse1"), false => this.look.tapped }
+            if !clicked && !pressed("mouse3") { return }
             if i == this.editing { return }
             this.finish()
             if row.kind == LAYER && pressed("mouse3") { desk.pick(row.index); this.layerMenu(desk, row.index); return }
-            if !pressed("mouse1") { return }
+            if !clicked { return }
             if row.icon != "" && this.endBox(row, y).contains(mouseX(), mouseY()) { let press = row.press; press(); return }
             if row.kind == VALUE || row.kind == COLOR { this.edit(i) }
             if row.kind == CHECK { let set = row.set; _ = set("") }

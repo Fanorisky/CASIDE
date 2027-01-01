@@ -168,6 +168,8 @@ class Shell extends App {
     private var fault: String = ""
     private var wordy: Bool = false
     private var returning: Bool = false
+    // Where the program stopped, until the panel and the keyboard leave room to show it.
+    private var standing: [debug.Frame] = []
     private var shut: parts.Tool
     private var titles: menus.MenuBar
     private var welcome: welcome.Welcome
@@ -239,6 +241,8 @@ class Shell extends App {
         this.welcome = welcome.Welcome(style)
     }
     private fn tool() -> String { return match setting("CASIDE_ROOK") { "" => "rook", _ => setting("CASIDE_ROOK") } }
+    // A phone has the compiler only if the package brought it along.
+    private fn compiles() -> Bool { return !system.mobile() || setting("ROOK_HOME") != "" }
     private fn say(text: String, bad: Bool = false) { this.message = strings.replace(text, "\n", " "); this.messageBad = bad; this.messageTime = 5 }
     private fn desk() -> [stage.Desk] {
         for sheet in this.here() { if sheet.level.length > 0 { match this.desks.get(sheet.path) { Some(desk) => { return [desk] }, None => {} } } }
@@ -248,7 +252,10 @@ class Shell extends App {
     private fn focusPage() {
         this.arrange()
         if this.pane.covers() && !this.palette.visible && !this.ask.visible { if this.pane.live() { this.root.focus.focus(this.pane.screen) } else { this.root.focus.clear() } return }
-        if this.paged() && !this.palette.visible && !this.ask.visible { if this.area.visible && this.area.focused { return } this.root.focus.focus(this.studio.canvas); return } if this.desk().length > 0 && !this.palette.visible && !this.ask.visible { this.root.focus.focus(this.stage); return } if this.area.visible && !this.palette.visible && !this.ask.visible { this.root.focus.focus(this.area) }
+        if this.paged() && !this.palette.visible && !this.ask.visible { if this.area.visible && this.area.focused { return } this.root.focus.focus(this.studio.canvas); return } if this.desk().length > 0 && !this.palette.visible && !this.ask.visible { this.root.focus.focus(this.stage); return } if this.area.visible && !this.palette.visible && !this.ask.visible {
+            // Only a touch on the text brings the keyboard of a phone.
+            if system.mobile() && (this.session.paused || display.keyboardArea().h <= 0) { this.root.focus.clear() } else { this.root.focus.focus(this.area) }
+        }
     }
 
     // Files and folders
@@ -386,7 +393,7 @@ class Shell extends App {
         let others = collections.filter(this.recent, fn(item: String) -> Bool { return item != folder })
         this.recent = [folder]
         for item in others { if this.recent.length < 12 { this.recent.push(item) } }
-        if !system.mobile() { this.service.start(this.tool(), folder) }
+        if this.compiles() { this.service.start(this.tool(), folder) }
         this.restore()
         this.collectNotes()
         this.keepPreferences()
@@ -396,7 +403,7 @@ class Shell extends App {
         this.ask.askText("New project", "in ${base}", "my-game", [parts.Choice("Create", fn(name: String) {
             let folder = path.join(base, strings.trim(name))
             if strings.trim(name) == "" || disk.exists(folder) { this.say("${folder} already exists", true); return }
-            if system.mobile() {
+            if !this.compiles() {
                 _ = fs.createDirs(path.join(folder, "src"))
                 _ = fs.writeText(path.join(folder, "rook.json"), "{\n  \"name\": \"${strings.trim(name)}\",\n  \"version\": \"0.1.0\",\n  \"entry\": \"src/main.rk\"\n}\n")
                 _ = fs.writeText(path.join(folder, "src/main.rk"), STARTER)
@@ -556,7 +563,7 @@ class Shell extends App {
         let wanted = this.speed.visible && !this.speed.reported()
         this.pane.watch(wanted || this.speed.recording)
         this.speed.playing = this.pane.live()
-        this.speed.empty = match this.pane.where { "window" => "A game in its own window has a monitor of its own. Press F3 there.", _ => match system.mobile() { true => "Open a report of a game to see it here.", false => "Run the game to see where its time goes, or open a report from the files." } }
+        this.speed.empty = match this.pane.where { "window" => "A game in its own window has a monitor of its own. Press F3 there.", _ => match this.compiles() { false => "Open a report of a game to see it here.", true => "Run the game to see where its time goes, or open a report from the files." } }
         this.measured += dt
         if this.measured < 0.1 { return }
         this.measured = 0
@@ -1208,7 +1215,7 @@ class Shell extends App {
 
     // Running
     private fn start(watched: Bool = false) {
-        if system.mobile() { this.say("Running needs the compiler, which phones do not have yet", true); return }
+        if !this.compiles() { this.say("This package has no compiler to run games", true); return }
         if this.project == "" { return }
         this.storeAll()
         this.output.wipe()
@@ -1244,7 +1251,7 @@ class Shell extends App {
     private fn closeGame() { this.halt(); this.pane.close(); this.focusPage() }
     private fn fill(on: Bool) {
         this.pane.filling = on
-        _ = display.setFullscreen(on)
+        if !system.mobile() { _ = display.setFullscreen(on) }
         if on { this.arrange(); this.root.focus.focus(this.pane.screen) }
     }
     private fn modes(place: Vec2, least: Float) {
@@ -1257,7 +1264,7 @@ class Shell extends App {
 
     private fn restart() { this.start(this.session.on) }
     private fn exportGame() {
-        if system.mobile() { this.say("Exporting needs the compiler, which phones do not have yet", true); return }
+        if system.mobile() { this.say("Phones cannot export games yet", true); return }
         if this.project == "" { return }
         this.exporter.open()
         this.root.focus.focus(this.exporter)
@@ -1327,7 +1334,7 @@ class Shell extends App {
         this.page(3)
         if disk.exists(frame.file) {
             this.goThere(frame.file, frame.line, frame.column)
-            if this.compact() { this.sheet = true }
+            if this.compact() { this.sheet = true; this.standing = [frame] }
         }
     }
     private fn showStops() {
@@ -1598,7 +1605,7 @@ class Shell extends App {
                 entry("Out of the function", "Shift F11", still, fn() { this.step("o") }),
                 entry("Set or remove a breakpoint", "F9", text, fn() { this.toggleStop(this.area.document.caret.line) }, true),
                 entry("Remove all breakpoints", "", this.session.stops.items().length > 0, fn() { this.clearStops() }),
-                entry("Run in a tab", "", can, fn() { this.show2("tab") }, true, this.pane.where == "tab"),
+                entry("Run in a tab", "", can && !system.mobile(), fn() { this.show2("tab") }, true, this.pane.where == "tab"),
                 entry("Run beside the files", "", can, fn() { this.show2("beside") }, false, this.pane.where == "beside"),
                 entry("Run in its own window", "", can, fn() { this.show2("window") }, false, this.pane.where == "window")]),
             menus.Group("Help", [
@@ -1662,7 +1669,7 @@ class Shell extends App {
     private fn save() { for sheet in this.here() { if this.store(sheet) { this.say("Saved ${sheet.name}") } } }
     private fn page(index: Int) { if this.project == "" { return } this.pages.selected = index; if this.compact() { this.sheet = true; this.drawer = false } else { this.panelShown = true } }
     private fn togglePanel() { if this.project == "" { return } if this.compact() { this.sheet = !this.sheet; this.drawer = false } else { this.panelShown = !this.panelShown } }
-    private fn toggleSide() { if this.project == "" { return } if this.compact() { this.drawer = !this.drawer } else { this.sideShown = !this.sideShown } }
+    private fn toggleSide() { if this.project == "" { return } if this.compact() { this.drawer = !this.drawer; if this.drawer { this.sheet = false; this.root.focus.clear() } } else { this.sideShown = !this.sideShown } }
     private fn resizeAll(by: Float) {
         this.zoom = clamp(this.zoom + by, 0.75, 2.5)
         gfx.windowZoom(this.zoom)
@@ -1956,7 +1963,7 @@ class Shell extends App {
         this.finder.clicked.connect(fn(on: Bool) { if this.project == "" { this.findCommand() } else { this.findFile() } })
         this.play.clicked.connect(fn(on: Bool) { this.start() })
         this.modeTool.clicked.connect(fn(on: Bool) { this.modes(Vec2(this.play.x, this.play.y + this.play.height + 3), 180) })
-        this.pane.attached.connect(fn(on: Bool) { if this.pane.covers() { if this.compact() { this.sheet = false; this.drawer = false } this.focusPage() } })
+        this.pane.attached.connect(fn(on: Bool) { if this.pane.covers() { if this.compact() { this.sheet = false; this.drawer = false } if system.mobile() && !this.session.on { this.fill(true) } else { this.focusPage() } } })
         this.pane.sized.connect(fn(box: Box) {
             let hits: [parts.Hit] = []
             let list = play.sizes()
@@ -2055,6 +2062,9 @@ class Shell extends App {
         let button = head - 6
 
         for cover in this.covers() { cover.place(safe.x, safe.y, safe.w, safe.h) }
+        let keys = display.keyboardArea()
+        let typed: [ui.Control] = [this.ask, this.palette, this.naming]
+        if keys.h > 0 { for cover in typed { cover.height = min(safe.h, keys.y - safe.y) } }
         var right = safe.x + safe.w - 6
         let line = safe.y + 3
         let has = this.project != ""
@@ -2093,7 +2103,7 @@ class Shell extends App {
         this.onward.tint = match this.session.paused { true => this.look.colors.good, false => -1 }
         this.onward.hint = match this.session.paused { true => "Continue (F5)", false => "Pause (F6)" }
         this.play.visible = !debugging && has
-        this.bug.visible = !debugging && !system.mobile() && has
+        this.bug.visible = !debugging && this.compiles() && has
         this.bug.label = match compact { true => "", false => "Debug" }
         this.bug.enabled = this.project != ""
         let other = this.bug.wide(button)
@@ -2118,6 +2128,9 @@ class Shell extends App {
         var left = safe.x
         this.tree.visible = has && (this.sideShown && !compact || compact && this.drawer)
         this.add.visible = this.tree.visible
+        this.tree.aloft = true
+        this.add.aloft = true
+        this.look.shade = match compact && this.tree.visible { true => top, false => -1.0 }
         this.sideEdge.visible = has && !compact
         this.sideEdge.closed = !this.tree.visible
         this.sideEdge.place(left - 3, top, 7, bottom - top)
@@ -2218,6 +2231,10 @@ class Shell extends App {
             if this.pane.covers() { this.root.focus.clear() } else { this.focusPage() }
             return
         }
+        if system.mobile() && this.pane.covers() {
+            input.holdBack()
+            if pressed("back") { if this.pane.filling { this.fill(false) } else { this.pane.front = false; this.focusPage() } return }
+        }
         if this.pane.holds() && !pressed("f5") { return }
         if pressed("f1") { this.findCommand(); return }
         if pressed("f2") { if this.tree.focused { for entry in this.tree.now() { this.rename(entry) } } else { this.renameName() } }
@@ -2304,6 +2321,11 @@ class Shell extends App {
         input.cursorShape(next)
     }
     private fn background(dt: Float) {
+        if this.standing.length > 0 && display.keyboardArea().h <= 0 {
+            let frame = this.standing[0]
+            this.standing = []
+            for sheet in this.here() { if sheet.path == frame.file { this.area.goTo(frame.line, frame.column) } }
+        }
         this.quiet += dt
         this.checked += dt
         this.service.poll()
@@ -2340,7 +2362,7 @@ class Shell extends App {
             this.pages.counts = [this.notes.notes.length, 0, this.results.notes.length]
         }
         this.results.empty = match this.wanted.value { "" => "", _ => match this.search.done { true => "Nothing found", false => "Searching…" } }
-        this.notes.empty = match this.service.state { "ready" => "No problems in the open files", "missing" => "Rook was not found, so there are no checks: ${this.service.problem}", _ => match system.mobile() { true => "Checks need the compiler, which phones do not have yet", false => "Starting the language service…" } }
+        this.notes.empty = match this.service.state { "ready" => "No problems in the open files", "missing" => "Rook was not found, so there are no checks: ${this.service.problem}", _ => match this.compiles() { true => "Starting the language service…", false => "This package has no compiler to check files" } }
         if this.checked > 1.5 && this.project != "" {
             this.checked = 0
             this.compare()
@@ -2368,17 +2390,21 @@ class Shell extends App {
     override fn update(dt: Float) {
         this.arrange()
         this.saving = 0
+        this.look.watch()
         this.keys()
         let before = this.root.focus.holder()
+        var covered = false
+        for cover in this.covers() { covered = covered || cover.visible }
+        let drawer = this.compact() && this.drawer
         this.root.update()
+        if drawer && !covered && this.look.tapped && this.look.shaded(mouseY()) && mouseX() >= this.tree.x + this.tree.width { this.drawer = false }
         // Changing a size leaves the keyboard where it was.
         if pressed("mouse1") && !this.root.focus.focused() && this.look.gripped(mouseX(), mouseY()) { for control in before { this.root.focus.focus(control) } }
         this.pane.step(dt, !this.exporter.visible && !this.naming.visible && !this.palette.visible && !this.ask.visible && !this.options.visible && !this.studio.picker.visible)
         // After the page took the letters of this frame.
         if this.saving == 1 { this.save() } else if this.saving == 2 { this.storeAll() }
         this.titles.follow(this.options, !this.exporter.visible && !this.naming.visible && !this.palette.visible && !this.ask.visible && !this.studio.picker.visible && !this.pane.holds())
-        this.useStarts()
-        this.useZones()
+        if !covered && !drawer && this.look.tapped { this.useStarts(); this.useZones() }
         this.name()
         this.studio.step(dt)
         if this.studio.pages.visible && !this.studio.pages.busy() && !this.studio.picker.visible && !this.ask.visible && !this.palette.visible && (this.studio.pages.focused || this.studio.pages.field.focused) { this.root.focus.focus(this.studio.canvas) }
@@ -2448,7 +2474,7 @@ class Shell extends App {
         return match this.session.reason { "breakpoint" => "Stopped at a breakpoint", "step" => "Stopped", "pause" => "Paused", _ => strings.replace(this.session.message, "\n", " ") }
     }
     private fn debugHint() -> String {
-        if !this.session.on { return match system.mobile() { true => "Debugging needs the compiler, which phones do not have yet", false => "Click beside a line number to stop there, then start with Debug (F5)" } }
+        if !this.session.on { return match this.compiles() { true => "Click beside a line number to stop there, then start with Debug (F5)", false => "This package has no compiler to debug games" } }
         return "The program runs. F6 pauses it."
     }
     override fn draw() {
@@ -2546,7 +2572,7 @@ class Shell extends App {
         return Box(floor(this.tabs.x + this.tabs.width / 2 - 180), this.tabs.y + match this.compact() { true => 40.0, false => 120.0 } + index * tall, 360, tall)
     }
     private fn useZones() {
-        if !pressed("mouse1") || this.pane.filling { return }
+        if this.pane.filling { return }
         for cover in this.covers() { if cover.visible { return } }
         for zone in this.zones { if zone.0.contains(mouseX(), mouseY()) { let run = zone.1; run(); return } }
     }
@@ -2568,7 +2594,7 @@ class Shell extends App {
         }
     }
     private fn useStarts() {
-        if this.project == "" || this.sheets.length > 0 || this.pane.covers() || !pressed("mouse1") || this.palette.visible || this.ask.visible || this.options.visible || this.drawer { return }
+        if this.project == "" || this.sheets.length > 0 || this.pane.covers() || this.palette.visible || this.ask.visible || this.options.visible || this.drawer { return }
         let rows = this.starts()
         for i in 0..rows.length { if this.startBox(i).contains(mouseX(), mouseY()) { let run = rows[i].run; run(); return } }
     }

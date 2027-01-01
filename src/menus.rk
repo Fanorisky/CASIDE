@@ -33,7 +33,7 @@ class MenuBar extends parts.Part {
     }
     fn open(index: Int) { this.current = index; this.lastX = mouseX(); this.opened.emit(index) }
     override fn update() {
-        if this.hovered && pressed("mouse1") && this.under() >= 0 { this.open(this.under()) }
+        if this.hovered && this.look.tapped && this.under() >= 0 { this.open(this.under()) }
     }
     // Called once in each step, also while the list lies above everything.
     fn follow(list: parts.Menu, listening: Bool) {

@@ -7,6 +7,7 @@ import game.events as events
 import game.graphics as gfx
 import game.input as input
 import game.ui as ui
+import game.system as system
 import look
 import parts
 import time
@@ -26,7 +27,8 @@ class Screen extends parts.Part {
     constructor(style: look.Look) { super(style); this.focusable = true }
     override fn keepsFocus() -> Bool { return true }
     override fn holdsPointer() -> Bool { return true }
-    override fn acceptsText() -> Bool { return true }
+    // Text would bring the keyboard of a phone over the game.
+    override fn acceptsText() -> Bool { return !system.mobile() }
     override fn activate() {}
     override fn draw() { let shown = this.shown; shown() }
 }
@@ -235,6 +237,7 @@ class Pane {
         this.size.label = match box.w < 420 { true => "", false => sizes()[this.format].name }
         for tool in this.row() { tool.visible = shown && !this.filling }
         this.side.visible = this.side.visible && !compact
+        this.apart.visible = this.apart.visible && !system.mobile()
         for tool in [this.hold, this.once] { tool.enabled = this.live() }
         let button = tall - 6
         var left = box.x + 6
@@ -368,6 +371,7 @@ class Pane {
         }
         if this.stopped { this.chip("The debugger holds the game") }
         else if this.held() { this.chip("Paused") }
+        if this.filling && system.mobile() && this.told < 3 { this.chip("Back returns to the editor") }
         if this.holds() && !this.filling {
             gfx.outline(room.x, room.y, room.w, room.h, 1, gfx.Color(c.mark), 0)
             if this.told < 3 && !this.held() && !this.stopped { this.chip("The game has the keyboard. Shift Esc returns.") }

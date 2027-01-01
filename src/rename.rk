@@ -116,7 +116,7 @@ class NameBox extends parts.Part {
         if this.problem != "" && this.field.value != this.tried { this.problem = "" }
         if pressed("escape") { input.claim("escape"); this.close(); return }
         if pressed("enter") && !this.field.focused { this.use(); return }
-        if pressed("mouse1") && !this.frame().contains(mouseX(), mouseY()) { this.close() }
+        if this.look.tapped && !this.frame().contains(mouseX(), mouseY()) { this.close() }
     }
     override fn draw() {
         let c = this.look.colors
