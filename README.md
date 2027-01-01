@@ -6,10 +6,10 @@ CASIDE is an editor for Rook games. Open a project, run the game beside its sour
 
 Keep `CASIDE` and `CastrelEngine` in the same directory. The editor uses the panels package from `../CastrelEngine/examples/panels` and needs a Castrel build with `drawUI()` and `game.embed.Host.preview()`.
 
-From the CASIDE checkout, install the [Linux build dependencies](https://github.com/Fanorisky/CastrelEngine/tree/preview-runtime#build-on-linux) and build the matching engine. Skip the clone if you already have that checkout.
+From the CASIDE checkout, install the [Linux build dependencies](https://github.com/Fanorisky/CastrelEngine/tree/frame-stability#build-on-linux) and build the matching engine. Skip the clone if you already have that checkout.
 
 ```sh
-git clone --recurse-submodules --branch preview-runtime https://github.com/Fanorisky/CastrelEngine.git ../CastrelEngine
+git clone --recurse-submodules --branch frame-stability https://github.com/Fanorisky/CastrelEngine.git ../CastrelEngine
 cmake -S ../CastrelEngine -B ../CastrelEngine/build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build ../CastrelEngine/build -j 2
 export CASIDE_ROOK="$(cd ../CastrelEngine/build && pwd)/rook"
@@ -35,6 +35,8 @@ Click the preview to play. Press Shift+Esc to edit, then Ctrl+S to save. Compati
 ## Preview quality
 
 Hover over **Fill** or the selected screen size above the game to see the transfer method, picture dimensions and any frame rate limit. The toolbar counts fresh pictures shown by the editor. The Performance panel measures the game itself.
+
+In **Performance**, check P95 and P99 for slow frames and compare the number over budget with GC time and preview readbacks. Live totals cover the last 120 frames. Open a recorded report and hover over a bar for the allocations, GC pauses and presentation time in that frame. Heap sweep time is separate from the full collection pauses. Games with no state changes in drawing callbacks can set `config.skipHiddenDraws = true` to avoid drawing into a hidden preview.
 
 **Auto preview quality** is on by default. Change it in the screen size menu. CASIDE remembers the setting per project.
 

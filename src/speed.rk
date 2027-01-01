@@ -12,6 +12,15 @@ import path
 import service
 import strings
 
+class Detail {
+    var collections: Int
+    var millis: Float
+    var allocations: Int
+    var swap: Float
+    var readbacks: Int
+    var sweep: Float
+}
+
 class Run {
     // The file of a report. A running game has none.
     var file: String = ""
@@ -26,9 +35,11 @@ class Run {
     var limit: String = ""
     var memory: Float = 0
     var frames: [embed.Frame] = []
+    var details: [Detail] = []
     var rows: [(String, String)] = []
     // What stands out: warnings and slow frames.
     var notes: [String] = []
+    var brief: String = ""
 }
 
 fn number(value: Float) -> String {
@@ -36,6 +47,15 @@ fn number(value: Float) -> String {
     let tenths = int(floor(value * 10 + 0.5))
     return "${int(floor(tenths / 10))}.${tenths % 10}"
 }
+private fn duration(value: Float) -> String {
+    if value <= 0 || value >= 1 { return number(value) + " ms" }
+    let micros = int(floor(value * 1000 + 0.5))
+    if micros == 0 { return "<0.001 ms" }
+    if micros == 1000 { return "1.0 ms" }
+    let digits = str(micros + 1000)
+    return "0." + substring(digits, 1, 3) + " ms"
+}
+
 fn amount(value: Float) -> String {
     if value >= 1000000 { return number(value / 1000000) + " M" }
     if value >= 10000 { return "${int(floor(value / 1000 + 0.5))} K" }
@@ -50,9 +70,23 @@ private fn sentence(limit: String) -> String {
         "PROBABLY GPU" => "Probably the GPU limits the frame rate"
         "CPU, GAME CODE" => "The code of the game limits the frame rate"
         "CPU, ENGINE" => "The engine limits the frame rate"
-        "NONE, ON TIME" => "Frames are on time"
+        "NONE, ON TIME" => "Average near target"
         _ => "The cause is not certain"
     }
+}
+
+private fn stats(run: Run, p95: Float, p99: Float, over: Int, collections: Int, paused: Float,
+                 allocations: Int, swap: Float, readbacks: Int) {
+    if p95 < 0 { return }
+    let frames = run.frames.length
+    run.brief = "P99 ${number(p99)} ms, GC ${duration(paused)}"
+    run.rows.push(("P95 / P99", number(p95) + " / " + number(p99) + " ms"))
+    if run.wanted > 0 { run.rows.push(("Over budget", "${over} of ${frames}")) }
+    run.rows.push(("Present / frame", duration(swap)))
+    run.rows.push(("Allocations / frame", amount(allocations / max(1, frames))))
+    run.rows.push(("Collections", amount(collections)))
+    run.rows.push(("GC time", duration(paused)))
+    if readbacks > 0 { run.rows.push(("Preview readbacks", amount(readbacks))) }
 }
 
 fn live(from: embed.Timings) -> Run {
@@ -63,9 +97,10 @@ fn live(from: embed.Timings) -> Run {
     run.wanted = from.wanted
     run.memory = from.memory
     run.limit = match from.frames.length < 30 { true => "Measuring…", false => sentence(match t.limit { "gpu" => match from.likely { true => "PROBABLY GPU", false => "GPU" }, "game" => "CPU, GAME CODE", "engine" => "CPU, ENGINE", "display" => "NONE, ON TIME", _ => "" }) }
+    run.frames = from.frames
+    stats(run, from.p95, from.p99, from.overBudget, from.collections, from.gcMillis, from.allocations, from.swapMillis, from.previewReadbacks)
     for one in from.stages { if one.value >= 0.05 { run.rows.push(("GPU: " + stage(one.name), number(one.value) + " ms")) } }
     for one in from.own { run.rows.push((one.name, match one.time { true => number(one.value) + " ms", false => amount(one.value) })) }
-    run.frames = from.frames
     if from.frames.length > 0 {
         let last = from.frames[from.frames.length - 1]
         run.rows.push(("Draw calls", amount(last.draws)))
@@ -96,7 +131,8 @@ fn read(file: String, text: String) -> core.Result<Run, String> {
     for column in service.listOf(service.at(root, "columns")) { columns.push(textOf(column)) }
     let place = fn(name: String) -> Int { for i in 0..columns.length { if columns[i] == name { return i } } return -1 }
     let where: [Int] = []
-    for name in ["millis", "game", "engine", "wait", "gpu", "draws", "triangles", "uploadBytes", "shadersCompiled"] { where.push(place(name)) }
+    for name in ["millis", "game", "engine", "wait", "gpu", "draws", "triangles", "uploadBytes", "shadersCompiled",
+                 "collections", "gcMillis", "allocations", "swapMillis", "previewReadbacks", "gcSweepMillis"] { where.push(place(name)) }
     let measures = service.listOf(service.at(root, "measures"))
     let sums: [Float] = []
     for i in 0..columns.length + measures.length { sums.push(0) }
@@ -106,10 +142,18 @@ fn read(file: String, text: String) -> core.Result<Run, String> {
         let values: [Float] = []
         for i in where { values.push(match i >= 0 && i < cells.length { true => floatOf(cells[i]), false => 0.0 }) }
         run.frames.push(embed.Frame(values[0], values[1], values[2], values[3], values[4], int(values[5]), int(values[6]), int(values[7]), int(values[8])))
+        if where[9] >= 0 { run.details.push(Detail(int(values[9]), values[10], int(values[11]), values[12], int(values[13]), values[14])) }
         if values[4] >= 0 { timed += 1 }
         for i in 0..int(min(cells.length, sums.length)) { sums[i] += max(0, floatOf(cells[i])) }
     }
     let count = max(1, run.frames.length)
+    stats(run, floatAt(s, "p95"), floatAt(s, "p99"), service.intAt(s, "overBudget"), service.intAt(s, "collections"),
+          floatAt(s, "gcMillis"), service.intAt(s, "allocations"), floatAt(s, "swapMillis"), service.intAt(s, "previewReadbacks"))
+    if floatAt(s, "gcSweepMillis") >= 0 { run.rows.push(("Heap sweep", duration(floatAt(s, "gcSweepMillis")))) }
+    if floatAt(s, "maxFrameGcMillis") >= 0 {
+        run.rows.push(("Most GC in a frame", duration(floatAt(s, "maxFrameGcMillis"))))
+        if run.wanted > 0 { run.rows.push(("Over budget with GC", amount(service.intAt(s, "gcOverBudget")))) }
+    }
     let device = service.at(root, "device")
     for key in ["model", "system", "chip", "processor", "GPU", "display"] { if service.textAt(device, key) != "" { run.rows.push((strings.upper(substring(key, 0, 1)) + substring(key, 1, key.length - 1), service.textAt(device, key))) } }
     for i in 0..columns.length {
@@ -197,8 +241,11 @@ class Speed extends parts.Part {
         this.look.write("${number(run.fps)} fps", this.x + 14, this.y + 6, 24, c.text)
         let side = 236.0
         var y = this.y + 30
-        for line in this.look.wrapped(run.limit, side - 14) { this.look.note(line, this.x + 14, y, 18, match run.limit == "Frames are on time" { true => c.good, false => c.warning }); y += 18 }
+        for line in this.look.wrapped(run.limit, side - 14) { this.look.note(line, this.x + 14, y, 18, match run.limit == "Average near target" { true => c.good, false => c.warning }); y += 18 }
         for line in ["Frame ${number(run.millis)} ms, slowest 1 % ${number(run.slowest)} ms", "Waiting ${number(run.wait)} ms, memory ${int(run.memory / 1000000)} MB"] { this.look.note(this.look.cutNote(line, side - 14), this.x + 14, y, 18, c.muted); y += 18 }
+        if !this.table.visible && run.brief != "" && y + 18 <= this.y + 104 {
+            this.look.note(this.look.cutNote(run.brief, side - 14), this.x + 14, y, 18, c.muted)
+        }
         if run.file != "" { this.look.note(this.look.cutNote(path.name(run.file), side - 14), this.x + 14, this.y + 134, 18, c.faint) }
         this.chart(run, Box(this.x + side + 16, this.y + 8, this.width - side - 34, this.height - 16))
         gfx.pop()
@@ -268,6 +315,13 @@ class Speed extends parts.Part {
     private fn tell(one: embed.Frame, place: Int, plot: Box, at: Float) {
         let c = this.look.colors
         let lines = ["Frame ${place}: ${number(one.millis)} ms", "Game code ${number(one.game)}, engine ${number(one.engine)}, GPU ${number(one.gpu)}, waiting ${number(one.wait)}", "${amount(one.draws)} draw calls, ${amount(one.triangles)} triangles"]
+        if place < this.runs[0].details.length {
+            let detail = this.runs[0].details[place]
+            lines.push("Present ${duration(detail.swap)}, ${amount(detail.allocations)} allocations")
+            if detail.collections > 0 { lines.push("GC ${duration(detail.millis)} across ${detail.collections} collections") }
+            if detail.sweep > 0 { lines.push("Heap sweep ${duration(detail.sweep)}") }
+            if detail.readbacks > 0 { lines.push("Preview readbacks ${detail.readbacks}") }
+        }
         if one.uploaded > 0 { lines.push("${amount(one.uploaded)} bytes of images sent") }
         if one.compiled > 0 { lines.push("${one.compiled} shaders compiled") }
         var wide = 0.0
@@ -294,4 +348,18 @@ test "reads reports" {
     match read("a.json", "{}") { Ok(_) => assert(false, "no report"), Err(_) => {} }
     match read("a.json", "[") { Ok(_) => assert(false, "broken"), Err(_) => {} }
     assert(isReport("/a/castrel-report-2.json") && !isReport("/a/items.json"), "names")
+}
+
+test "shows GC and present times in a report" {
+    assert(duration(0.017) == "0.017 ms" && duration(0.0003) == "<0.001 ms", "short pauses")
+    let text = "{\"castrel\":\"2\",\"summary\":{\"p95\":18,\"p99\":21,\"wanted\":16.67,\"overBudget\":1,\"collections\":2,\"gcMillis\":1.5,\"allocations\":18,\"swapMillis\":0.3,\"previewReadbacks\":1,\"gcSweepMillis\":0.017},\"columns\":[\"millis\",\"gcMillis\",\"collections\",\"allocations\",\"swapMillis\",\"previewReadbacks\",\"gcSweepMillis\"],\"frames\":[[21,1.5,2,18,0.3,1,0.017]]}"
+    match read("castrel-report.json", text) {
+        Ok(run) => {
+            assert(run.rows[0].1 == "18.0 / 21.0 ms" && run.rows[1].1 == "1 of 1", "frame times")
+            let detail = run.details[0]
+            assert(detail.allocations == 18 && detail.collections == 2 && detail.millis == 1.5, "GC")
+            assert(detail.swap == 0.3 && detail.readbacks == 1 && detail.sweep == 0.017, "present and sweep")
+        }
+        Err(problem) => assert(false, problem)
+    }
 }
