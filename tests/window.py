@@ -740,6 +740,21 @@ def waits_for_the_finger(w):
     assert "start 0" in log(w), log(w)
 
 
+def types_above_a_keyboard(w):
+    """On a phone on its side, the keyboard leaves the whole height above it to the text."""
+    from PIL import Image
+    w.environment["CASIDE_SIZE"] = "phone"
+    w.main.write_text("fn main() {\n    print(1)\n}\n" + "// more\n" * 30)
+    touch = "touch0=400,97 mouse=400,97 mouse1 keyboard=234"
+    shots = [w.data.parent / "open.png", w.data.parent / "closed.png"]
+    w.play(60, (touch, 4, "on"), ("keyboard=234", 20, "on"), frames=-3, extra=["--screenshot", shots[0]])
+    w.play(60, (touch, 4, "on"), ("keyboard=234", 20), 20, extra=["--screenshot", shots[1]])
+    typing, whole = (Image.open(shot).convert("RGB") for shot in shots)
+    # The button that runs the game gives way to text, and comes back with the room.
+    green = [any(g > 150 and r < 120 and b < 150 for _, (r, g, b) in image.crop((550, 8, 580, 38)).getcolors()) for image in (typing, whole)]
+    assert green == [False, True], green
+
+
 def shows_games_in_a_tab(w):
     """The game takes all keys until Shift Esc, and those keys change no file."""
     played(w)
@@ -1232,7 +1247,7 @@ def run(test):
             return f"{test.__name__}:{error.__traceback__.tb_next.tb_lineno}: {error!r}"[:600]
 
 
-tests = [compact_preview, waits_for_the_finger, marks_lines_on_a_phone, preview_settings, reloads_legacy_module, legacy_sources, prefers_rk, project_entry, shows_where_time_goes, changes_names, keeps_open_files_open, refuses_names, lists_uses, exports_for_linux, keeps_the_last_export, saves_before_exports, stops_exports, names_missing_tools, exports_for_the_web, exports_for_android, makes_keys, signs_releases, fits_low_windows, runs_menus, closes_the_side, changes_sizes_without_selecting, changes_the_game_without_selecting, keeps_room_for_files, returns_to_the_start, sorts_tabs, returns_to_games, shows_games_in_a_tab, shows_games_beside_the_files, survives_broken_games, looks_like_the_game, keeps_pages, changes_one_attribute, moves_elements, adds_elements, changes_styles, starts_pages, joins_text_and_picture, keeps_unsaved_pages, opens_broken_pages, changes_files_beside_brackets, survives_empty_lists, changes_found_text, keeps_the_palette_open, edits_lines, erases_where_the_cursor_is, switches_files, goes_back, finds_again, saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
+tests = [compact_preview, waits_for_the_finger, types_above_a_keyboard, marks_lines_on_a_phone, preview_settings, reloads_legacy_module, legacy_sources, prefers_rk, project_entry, shows_where_time_goes, changes_names, keeps_open_files_open, refuses_names, lists_uses, exports_for_linux, keeps_the_last_export, saves_before_exports, stops_exports, names_missing_tools, exports_for_the_web, exports_for_android, makes_keys, signs_releases, fits_low_windows, runs_menus, closes_the_side, changes_sizes_without_selecting, changes_the_game_without_selecting, keeps_room_for_files, returns_to_the_start, sorts_tabs, returns_to_games, shows_games_in_a_tab, shows_games_beside_the_files, survives_broken_games, looks_like_the_game, keeps_pages, changes_one_attribute, moves_elements, adds_elements, changes_styles, starts_pages, joins_text_and_picture, keeps_unsaved_pages, opens_broken_pages, changes_files_beside_brackets, survives_empty_lists, changes_found_text, keeps_the_palette_open, edits_lines, erases_where_the_cursor_is, switches_files, goes_back, finds_again, saves, keeps_unsaved_text, makes_files, asks_before_deleting, renames, loads_outside_changes, replaces, follows_errors, stops_at_breakpoints, steps, moves_breakpoints, shows_failures,
          pauses_programs, debugs_new_code, stops_programs, completes, completes_locals, completes_broken_files, completes_imports, completes_overrides, completes_loosely, completes_with_the_mouse, marks_shaders, marks_tables, marks_pages, copies_from_broken_pages, finds_templates, completes_shaders, formats, jumps, paints, fills_and_undoes, places_things, moves_and_edits_things, types_fast, makes_levels, switches_to_text, keeps_unsaved_levels]
 wanted = sys.argv[2:]
 with concurrent.futures.ThreadPoolExecutor(4) as pool:

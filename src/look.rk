@@ -45,6 +45,13 @@ fn light() -> Palette {
     return p
 }
 
+// Moves a value towards another one, over this many seconds for the way from 0 to 1.
+fn glide(value: Float, goal: Float, seconds: Float) -> Float {
+    let step = min(delta(), 0.034) / seconds
+    return match goal > value { true => min(goal, value + step), false => max(goal, value - step) }
+}
+fn soft(part: Float) -> Float { return 1 - (1 - part) * (1 - part) * (1 - part) }
+
 class Look {
     var colors: Palette = Palette()
     var plain: [fonts.Font] = []

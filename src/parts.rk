@@ -18,7 +18,19 @@ class Part extends ui.Control {
     private var keyed: Bool = false
     // Lies above the shade of the drawer.
     var aloft: Bool = false
+    // How far it rises while it appears. -1 shows it at once.
+    var rise: Float = -1
+    private var arrived: Float = 0
     constructor(style: look.Look) { super(); this.look = style }
+    override fn drawTree() {
+        this.arrived = match this.visible { true => look.glide(this.arrived, 1, 0.16), false => 0.0 }
+        if this.rise < 0 || this.arrived >= 1 || !this.visible { super.drawTree(); return }
+        let part = look.soft(this.arrived)
+        gfx.transform(0, floor(this.rise * (1 - part)), 0, 1, 1)
+        gfx.opacity(part)
+        super.drawTree()
+        gfx.pop()
+    }
     protected override fn staysInside() -> Bool { return true }
     override fn hit(px: Float, py: Float) -> Bool { return super.hit(px, py) && (this.modal || !this.look.gripped(px, py) && (this.aloft || !this.look.shaded(py))) }
     override fn focusEntered() { this.keyed = true }
@@ -40,6 +52,7 @@ class Tool extends Part {
     var hint: String = ""
     private var still: Float = 0
     private var before: Float = 0
+    private var warm: Float = 0
     var clicked: events.Signal<Bool> = events.Signal<Bool>()
     constructor(style: look.Look, icon: String, label: String = "", tint: Int = -1) {
         super(style)
@@ -72,8 +85,9 @@ class Tool extends Part {
     override fn draw() {
         let c = this.look.colors
         let box = Box(this.x + 1, this.y + 1, this.width - 2, this.height - 2)
-        if this.pushed { gfx.roundedRect(box.x, box.y, box.w, box.h, 4, gfx.Color(c.press)) }
-        else if this.hovered { gfx.roundedRect(box.x, box.y, box.w, box.h, 4, gfx.Color(c.hover)) }
+        // A short tap is seen too, because the light fades slowly.
+        this.warm = match this.pushed || this.hovered { true => look.glide(this.warm, 1, 0.07), false => look.glide(this.warm, 0, 0.22) }
+        if this.warm > 0 { gfx.roundedRect(box.x, box.y, box.w, box.h, 4, gfx.Color(match this.pushed || this.look.touch { true => c.press, false => c.hover }, this.warm)) }
         var color = match this.lit || this.hovered { true => c.text, false => c.muted }
         if this.tint >= 0 { color = this.tint }
         let size = match this.look.touch { true => 20.0, false => 16.0 }
@@ -422,6 +436,9 @@ class PageTabs extends Part {
         for i in 0..index { x += this.wide(i) }
         return Box(x, this.y, this.wide(index), this.height)
     }
+    // Where the line below the chosen one is.
+    private var lineX: Float = -1
+    private var lineWide: Float = 0
     private fn count(index: Int) -> String {
         if index >= this.counts.length || this.counts[index] == 0 { return "" }
         return "${this.counts[index]}"
@@ -448,8 +465,13 @@ class PageTabs extends Part {
                 gfx.roundedRect(x, floor(box.y + box.h / 2 - 8), wide, 16, 8, gfx.Color(c.press))
                 this.look.note(count, x + 5, floor(box.y + box.h / 2 - 8), 16, c.text)
             }
-            if current { look.fill(box.x + 10, box.y + box.h - 2, box.w - 20, 2, c.mark) }
         }
+        let chosen = this.boxOf(this.selected)
+        let pull = match this.lineX < 0 { true => 1.0, false => min(1, delta() * 18) }
+        this.lineX += (chosen.x - this.x + 10 - this.lineX) * pull
+        this.lineWide += (chosen.w - 20 - this.lineWide) * pull
+        if abs(chosen.x - this.x + 10 - this.lineX) < 0.5 { this.lineX = chosen.x - this.x + 10; this.lineWide = chosen.w - 20 }
+        look.fill(this.x + this.lineX, chosen.y + chosen.h - 2, this.lineWide, 2, c.mark)
         if this.focused { this.ring(this.boxOf(this.selected)) }
     }
 }
@@ -803,7 +825,7 @@ class Menu extends Part {
     private var atX: Float = 0
     private var atY: Float = 0
     private var waiting: Bool = false
-    constructor(style: look.Look) { super(style); this.visible = false; this.modal = true }
+    constructor(style: look.Look) { super(style); this.visible = false; this.modal = true; this.rise = 6 }
     private fn row() -> Float { return match this.look.touch { true => 40.0, false => 28.0 } }
     // A row with the line above it.
     private fn tall(index: Int) -> Float { return this.row() + match index > this.first && this.items[index].split { true => 9.0, false => 0.0 } }
@@ -1360,7 +1382,7 @@ class CodePage extends code.CodeArea {
     private fn drawStops() {
         let c = this.look.colors
         gfx.push()
-        gfx.clip(this.x, this.y, this.gutter(), this.height)
+        gfx.clip(this.x, this.y, this.gutter(), this.room())
         for i in 0..this.stops.length {
             let box = this.boxAt(code.Place(this.stops[i], 0))
             if this.idle[i] { gfx.outline(this.x + 6, floor(box.y + box.h / 2) - 4, 9, 9, 1.2, gfx.Color(c.muted), 4.5); continue }
@@ -1386,7 +1408,7 @@ class CodePage extends code.CodeArea {
         this.drawStops()
         if this.uses.length > 0 {
             gfx.push()
-            gfx.clip(this.x + this.gutter(), this.y, this.width - this.gutter(), this.height)
+            gfx.clip(this.x + this.gutter(), this.y, this.width - this.gutter(), this.room())
             this.drawUses()
             gfx.pop()
         }
@@ -1394,7 +1416,7 @@ class CodePage extends code.CodeArea {
         if this.suggesting() { return }
         let c = this.look.colors
         gfx.push()
-        gfx.clip(this.x + this.gutter(), this.y, this.width - this.gutter(), this.height)
+        gfx.clip(this.x + this.gutter(), this.y, this.width - this.gutter(), this.room())
         if this.at >= 0 && this.at < this.document.lineCount() { this.standing(this.at) }
         if this.focused { for place in this.brackets() { this.frame(place, 1, c.strong) } }
         for place in this.found { this.frame(place, this.foundLength, c.warning) }

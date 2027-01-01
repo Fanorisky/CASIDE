@@ -111,6 +111,10 @@ class Shell extends App {
     private var kept: String = ""
     private var message: String = ""
     private var messageTime: Float = 0
+    private var messageShown: Float = 0
+    // How much of the drawer and the panel of a phone is out.
+    private var drawerOut: Float = 0
+    private var sheetOut: Float = 0
     private var messageBad: Bool = false
 
     private var tree: parts.FileTree
@@ -1576,8 +1580,8 @@ class Shell extends App {
                 entry("Switch between picture and text", "Ctrl E", file && (this.paged() || this.desk().length > 0 || this.levelled()), fn() { this.switchView() }, true),
                 entry("Light colors", "", true, fn() { this.bright = !this.bright; this.dress(); this.keepPreferences() }, true, this.bright),
                 entry("Larger", "Ctrl +", this.zoom < 2.5, fn() { this.resizeAll(0.125) }),
-                entry("Smaller", "Ctrl -", this.zoom > 0.75, fn() { this.resizeAll(-0.125) }),
-                entry("Normal size", "Ctrl 0", this.zoom != 1, fn() { this.resizeAll(1 - this.zoom) }),
+                entry("Smaller", "Ctrl -", this.zoom > 0.5, fn() { this.resizeAll(-0.125) }),
+                entry("Normal size", "Ctrl 0", this.zoom != normalSize(), fn() { this.resizeAll(normalSize() - this.zoom) }),
                 entry("Full screen", "", !system.mobile(), fn() { _ = display.toggleFullscreen() }, false, display.fullscreen())]),
             menus.Group("Go", [
                 entry("Back", "Alt Left", this.back.length > 0, fn() { this.travel(this.back, this.ahead) }),
@@ -1671,7 +1675,7 @@ class Shell extends App {
     private fn togglePanel() { if this.project == "" { return } if this.compact() { this.sheet = !this.sheet; this.drawer = false } else { this.panelShown = !this.panelShown } }
     private fn toggleSide() { if this.project == "" { return } if this.compact() { this.drawer = !this.drawer; if this.drawer { this.sheet = false; this.root.focus.clear() } } else { this.sideShown = !this.sideShown } }
     private fn resizeAll(by: Float) {
-        this.zoom = clamp(this.zoom + by, 0.75, 2.5)
+        this.zoom = clamp(this.zoom + by, 0.5, 2.5)
         gfx.windowZoom(this.zoom)
         this.keepPreferences()
     }
@@ -1683,7 +1687,7 @@ class Shell extends App {
             data.setBool("inspector", this.inspectorShown)
             data.setString("recent", strings.join(this.recent, "\n"))
             data.setBool("bright", this.bright)
-            data.setFloat("zoom", this.zoom)
+            data.setFloat(zoomName(), this.zoom)
             data.setFloat("side", this.sideWidth)
             data.setFloat("panel", this.panelHeight)
             data.setBool("sideShown", this.sideShown)
@@ -1822,7 +1826,7 @@ class Shell extends App {
             this.bright = data.getBool("bright", false)
             this.inspectorShown = data.getBool("inspector", true)
             last = data.getString("open", match this.recent.length > 0 { true => this.recent[0], false => "" })
-            this.zoom = data.getFloat("zoom", 1)
+            this.zoom = data.getFloat(zoomName(), normalSize())
             this.sideWidth = data.getFloat("side", 248)
             this.panelHeight = data.getFloat("panel", 196)
             this.sideShown = data.getBool("sideShown", true)
@@ -1855,6 +1859,9 @@ class Shell extends App {
             this.root.add(control)
         }
         this.root.add(this.studio.picker)
+        let appearing: [parts.Part] = [this.exporter, this.naming, this.ask, this.studio.picker]
+        for cover in appearing { cover.rise = 0 }
+        this.palette.rise = 6
         this.dress()
         var folder = this.project
         this.project = ""
@@ -2045,7 +2052,15 @@ class Shell extends App {
     }
 
     private fn covers() -> [ui.Control] { let list: [ui.Control] = [this.studio.picker, this.exporter, this.naming, this.palette, this.options, this.ask]; return list }
-    private fn compact() -> Bool { return canvasWidth() < 900 }
+    private fn compact() -> Bool { return canvasWidth() < 900 || system.mobile() && min(canvasWidth(), canvasHeight()) < 600 }
+    // The keyboard of a phone on its side leaves so little that the text gets all of it.
+    private fn typing() -> Bool {
+        let keys = display.keyboardArea()
+        if !this.compact() || keys.h <= 0 || keys.y - display.safeArea().y > 260 || !this.area.visible { return false }
+        for cover in this.covers() { if cover.visible { return false } }
+        return true
+    }
+    private fn headRoom() -> Float { return match this.compact() { true => match this.typing() { true => 0.0, false => 44.0 }, false => 36.0 } }
     // The sizes that fit now. The chosen ones come back with a larger window.
     private fn sideMost() -> Float { return max(160, min(600, display.safeArea().w - 480)) }
     private fn sideNow() -> Float { return min(this.sideWidth, this.sideMost()) }
@@ -2055,9 +2070,10 @@ class Shell extends App {
         let safe = display.safeArea()
         let compact = this.compact()
         this.look.touch = compact
+        let typing = this.typing()
         let head = match compact { true => 44.0, false => 36.0 }
         let foot = match compact { true => 0.0, false => 24.0 }
-        let top = safe.y + head
+        let top = safe.y + this.headRoom()
         let bottom = safe.y + safe.h - foot
         let button = head - 6
 
@@ -2142,7 +2158,7 @@ class Shell extends App {
         }
         var width = safe.x + safe.w - left
         var low = bottom
-        let panel = has && match compact { true => this.sheet, false => this.panelShown }
+        let panel = has && match compact { true => this.sheet || this.sheetOut > 0, false => this.panelShown }
         let tall = match compact { true => floor(safe.h * 0.45), false => this.panelNow() }
         let titles = match compact { true => 40.0, false => 32.0 }
         this.panelEdge.visible = has && !compact
@@ -2161,6 +2177,8 @@ class Shell extends App {
         this.callsEdge.visible = this.calls.visible
         if panel {
             low -= tall
+            let free = low
+            if compact { low += floor(tall * (1 - look.soft(this.sheetOut))) }
             this.panelEdge.place(left, low - 3, width, 7)
             this.pages.place(left, low + 1, width - 40, titles)
             this.shut.place(left + width - titles - 2, low + 3, titles - 4, titles - 4)
@@ -2173,8 +2191,9 @@ class Shell extends App {
             this.speed.lay(this.pages.selected == 4, Box(left, low + titles + 2, width, tall - titles - 2))
             this.wanted.place(left + 14, low + titles + 8, min(420, width - 28), 26)
             this.results.place(left, low + titles + 40, width, tall - titles - 40)
+            low = free
         }
-        let tab = match compact { true => 40.0, false => 34.0 }
+        let tab = match compact { true => match typing { true => 0.0, false => 40.0 }, false => 34.0 }
         if compact && this.pane.where == "beside" { this.pane.where = "tab" }
         this.pane.total = width
         let own = floor(clamp(width * this.pane.share, min(280, width / 2), max(width / 2, width - 240)))
@@ -2215,7 +2234,8 @@ class Shell extends App {
         if !this.area.visible { this.bar.visible = false }
         let find = min(440, width - 16)
         this.bar.place(match this.paged() { true => this.area.x + this.area.width, false => left + width } - find - 12, top + tab + 4, find, this.bar.tall())
-        this.tabs.visible = !this.pane.filling && has
+        this.tabs.visible = !this.pane.filling && has && !typing
+        if typing { for tool in [this.menu, this.more, this.panelTool, this.stop, this.out, this.into, this.over, this.onward, this.play, this.bug] { tool.visible = false } }
     }
     private fn pick(index: Int) {
         if index < this.sheets.length { this.show(index) } else { this.pane.front = true }
@@ -2264,7 +2284,7 @@ class Shell extends App {
         if !ctrl { return }
         if pressed("=") || pressed("+") || pressed("keypad +") { this.resizeAll(0.125) }
         if pressed("-") || pressed("keypad -") { this.resizeAll(-0.125) }
-        if pressed("0") || pressed("keypad 0") { this.resizeAll(1 - this.zoom) }
+        if pressed("0") || pressed("keypad 0") { this.resizeAll(normalSize() - this.zoom) }
         if pressed("s") { this.saving = match shift { true => 2, false => 1 } }
         if pressed("space") && this.area.focused { if shift { this.askCall() } else { this.complete(true) } }
         if pressed("tab") || pressed("pagedown") || pressed("pageup") { this.turn(match pressed("pageup") || pressed("tab") && shift { true => -1, false => 1 }) }
@@ -2388,6 +2408,9 @@ class Shell extends App {
         for entry in entries { if entry.open { folders.push(entry.path); this.openFolders(entry.children, folders) } }
     }
     override fn update(dt: Float) {
+        this.drawerOut = look.glide(this.drawerOut, match this.drawer { true => 1, false => 0 }, 0.2)
+        this.sheetOut = look.glide(this.sheetOut, match this.sheet { true => 1, false => 0 }, 0.2)
+        this.messageShown = look.glide(this.messageShown, match this.messageTime > 0 { true => 1, false => 0 }, 0.16)
         this.arrange()
         this.saving = 0
         this.look.watch()
@@ -2495,12 +2518,12 @@ class Shell extends App {
         if this.pane.filling { this.pane.screen.drawTree(); return }
         let safe = display.safeArea()
         let compact = this.compact()
-        let head = match compact { true => 44.0, false => 36.0 }
+        let head = this.headRoom()
         let foot = match compact { true => 0.0, false => 24.0 }
         look.fill(0, 0, canvasWidth(), safe.y + head, c.frame)
         look.fill(0, 0, safe.x, canvasHeight(), c.frame)
-        look.fill(0, safe.y + head - 1, canvasWidth(), 1, c.line)
-        if !this.finder.visible { this.look.write(this.look.cut(match this.project { "" => "CASIDE", _ => path.name(this.project) }, max(0, this.ending - this.starting - 16)), this.starting + 8, safe.y, head, c.text) }
+        if head > 0 { look.fill(0, safe.y + head - 1, canvasWidth(), 1, c.line) }
+        if !this.finder.visible && head > 0 { this.look.write(this.look.cut(match this.project { "" => "CASIDE", _ => path.name(this.project) }, max(0, this.ending - this.starting - 16)), this.starting + 8, safe.y, head, c.text) }
         if foot > 0 { this.status(safe.y + safe.h - foot, 0, canvasWidth()) }
         if this.tree.visible && !compact {
             look.fill(safe.x, safe.y + head, this.sideNow(), safe.h - head - foot, c.side)
@@ -2519,28 +2542,37 @@ class Shell extends App {
         this.pane.back()
         if this.project != "" && this.sheets.length == 0 && !this.pane.covers() { this.empty() }
         for sheet in this.here() { if sheet.image != 0 && !this.pane.covers() { this.showImage(sheet.image) } }
-        if compact && this.drawer && this.tree.visible {
+        if compact && (this.drawerOut > 0 || this.drawer) && this.project != "" {
+            let open = this.tree.visible
+            let part = look.soft(this.drawerOut)
             this.tree.visible = false
             this.add.visible = false
             this.root.draw()
             this.tree.visible = true
             this.add.visible = true
-            gfx.rectangle(0, safe.y + head, canvasWidth(), canvasHeight(), gfx.Color(0, 0.5))
+            gfx.rectangle(0, safe.y + head, canvasWidth(), canvasHeight(), gfx.Color(0, 0.5 * part))
+            gfx.transform(floor((safe.x + this.tree.width + 1) * (part - 1)), 0, 0, 1, 1)
             look.fill(0, safe.y + head, safe.x + this.tree.width, canvasHeight(), c.side)
             look.fill(safe.x + this.tree.width, safe.y + head, 1, canvasHeight(), c.line)
             this.look.note("Files", safe.x + 14, safe.y + head + 2, 28, c.muted)
             this.tree.drawTree()
             this.add.drawTree()
+            gfx.pop()
+            this.tree.visible = open
+            this.add.visible = open
             for cover in this.covers() { if cover.visible { cover.drawTree() } }
         } else { this.root.draw() }
         if !this.palette.visible && !this.options.visible && !this.ask.visible { for tool in [this.play, this.bug, this.onward, this.over, this.into, this.out, this.stop, this.menu, this.panelTool, this.more, this.add, this.shut] { tool.drawHint() } this.modeTool.drawHint(); this.pane.hints(); this.studio.canvas.drawHint() }
-        if compact && this.messageTime > 0 {
+        if compact && this.messageShown > 0 {
+            gfx.transform(0, floor(10 * (1 - look.soft(this.messageShown))), 0, 1, 1)
+            gfx.opacity(this.messageShown)
             let text = this.look.cut(this.message, safe.w - 60)
             let wide = this.look.width(text) + 28
             let x = floor(safe.x + (safe.w - wide) / 2)
             gfx.roundedRect(x, safe.y + safe.h - 48, wide, 34, 6, gfx.Color(c.raised))
             gfx.outline(x, safe.y + safe.h - 48, wide, 34, 1, gfx.Color(c.strong), 6)
             this.look.write(text, x + 14, safe.y + safe.h - 48, 34, match this.messageBad { true => c.error, false => c.text })
+            gfx.pop()
         }
     }
     private fn showImage(handle: Int) {
@@ -2610,6 +2642,8 @@ private fn shorten(text: String) -> String {
     if line.length <= 64 { return line }
     return substring(line, 0, 63) + "…"
 }
+private fn normalSize() -> Float { return match system.mobile() { true => 0.75, false => 1.0 } }
+private fn zoomName() -> String { return match system.mobile() { true => "phoneZoom", false => "zoom" } }
 fn setting(name: String) -> String { return match env.get(name) { Some(value) => value, None => "" } }
 
 fn main() {
